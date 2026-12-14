@@ -3,11 +3,14 @@ mod config;
 mod credential;
 mod error;
 mod health;
+mod host_key;
 mod hosts;
 pub mod hosts_core;
 mod listener_diagnostics;
 mod log_reader;
+mod metrics;
 mod model;
+mod monitor;
 #[cfg(target_os = "linux")]
 mod privileged_hosts;
 mod profile_start;
@@ -36,6 +39,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
@@ -52,6 +56,8 @@ pub fn run() {
             });
 
             let settings = config::load_settings().unwrap_or_default();
+            monitor::configure(&settings.behavior);
+            tauri::async_runtime::spawn(monitor::run(app.handle().clone()));
             if settings.behavior.start_minimized {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
@@ -89,6 +95,7 @@ pub fn run() {
                         if let Err(error) = commands::start_profile_for_state(state.inner()).await {
                             tracing::error!("Failed to auto start profile: {error}");
                         }
+                        let _ = startup_handle.emit("autostart-finished", ());
                     }
                 });
             }
@@ -110,6 +117,7 @@ pub fn run() {
             commands::save_tunnel_password,
             commands::delete_tunnel_password,
             commands::has_tunnel_password,
+            commands::review_host_key,
             commands::test_ssh,
             commands::start_profile,
             commands::check_profile_start,
@@ -118,6 +126,8 @@ pub fn run() {
             commands::retry_skipped_services,
             commands::stop_profile,
             commands::get_status,
+            commands::live_services,
+            monitor::network_restored,
             commands::test_service,
             commands::repair_hosts,
             commands::read_logs,

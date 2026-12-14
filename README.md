@@ -155,11 +155,17 @@ TunnelDesk:tunnel:{tunnelId}:password
 
 This model reduces accidental disclosure through JSON files, UI state, logs, screenshots, and profile exports. It is still not a replacement for securing the OS account, disk encryption, backups, malware boundary, and workstation access.
 
-Current authentication limits:
+### SSH host verification and login
 
-- Password authentication is implemented.
-- Private key and ssh-agent authentication are reserved as UI/backend extension points.
-- SSH host key pinning is not implemented yet; the current MVP accepts server keys. A production release should store and verify host key fingerprints, then warn on changes.
+After upgrading to v0.1.24, open **隧道 → 核对指纹** or test each SSH endpoint manually. Check the displayed SHA256 fingerprint with the administrator over an independent channel before accepting. TunnelDesk stores pins per host and port on this computer. Startup without user interaction skips authentication for unknown hosts. A changed fingerprint blocks login and reconnects. After verifying a planned key rotation, stop the profile and use **核对指纹** to replace the saved pin.
+
+Choose password, a local private key, or OpenSSH Agent. A private key passphrase is optional and stored in a separate system keyring entry. For Agent login, start the system OpenSSH Agent and load your key first.
+
+### Service management and health
+
+The service table separates local and remote endpoints. Star a service to pin it within its group on this computer. Filter by port, tunnel or status, expand or collapse groups, and right-click a row for shortcuts. Batch group and tunnel changes stay in the draft until **保存配置**.
+
+Running services receive a TCP connection check through SSH every minute by default, with extra checks on network recovery or wake. These probes open a remote TCP connection without sending application data. They verify reachability only. See **诊断** for latency, last check time, active connections, uploads and downloads. In **设置 → 服务健康检查**, adjust or disable periodic checks and control the one-time alert after three consecutive failures. A successful check resets the count. On Windows use the installed build for desktop notifications.
 
 ## Startup Behavior
 
@@ -253,8 +259,6 @@ Older settings with a single SSH configuration are migrated to a default tunnel.
 
 ## Known Limits and Roadmap
 
-- Private key and ssh-agent authentication are not implemented yet.
-- SSH host key pinning should be added before production use in stricter environments.
 - Only one active profile is supported at a time.
 - Linux x86 packaging is marked experimental in CI and disables the tray icon to avoid unavailable i386 AppIndicator packages on Ubuntu 22.04.
 - macOS packages are unsigned and not notarized.

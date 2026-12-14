@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.24 - 2026-12-14
+
+- Verify each SSH host and port against a saved SHA256 fingerprint on every connection and reconnect. After upgrading, manually verify each host before unattended startup.
+- Added private key authentication, independent keyring storage for passphrases, and OpenSSH Agent support.
+- Added remote TCP health checks over SSH, latency, last check time, active connections and byte counts. Checks run every minute by default and can be disabled.
+- Recheck connections on network recovery and wake. Optional desktop notifications report repeated failures.
+- Separate local listeners from remote addresses in the service table. Pin favorites, filter by port, tunnel or state, expand or collapse groups, use row shortcuts and batch-edit groups and tunnels.
+
 ## v0.1.23 - 2026-12-14
 
 - Added optional local port mappings with automatic port selection and connection previews. Existing services continue to use their remote port by default.

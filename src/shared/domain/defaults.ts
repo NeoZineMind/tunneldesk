@@ -33,6 +33,8 @@ export function defaultSettings(): AppSettings {
     currentTunnelId: DEFAULT_TUNNEL_ID,
     tunnels: [defaultTunnel()],
     behavior: {
+      healthInterval: 60,
+      healthNotifications: true,
       startMode: 'strict',
       startMinimized: false,
       autoStartProfile: false,

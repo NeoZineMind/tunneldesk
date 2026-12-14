@@ -87,8 +87,13 @@ pub fn validate_ssh_shape(ssh: &SshSettings) -> AppResult<()> {
 
 pub fn validate_ssh_connection(ssh: &SshSettings) -> AppResult<()> {
     validate_ssh_shape(ssh)?;
-    if ssh.host.trim().is_empty() {
-        return Err(AppError::Message(String::from("SSH host is required")));
+    if ssh.host.trim().is_empty()
+        || ssh.host.contains(char::is_whitespace)
+        || ssh.host.contains(char::is_control)
+    {
+        return Err(AppError::Message(String::from(
+            "SSH Host 不能为空或包含空白及控制字符",
+        )));
     }
     if ssh.username.trim().is_empty() {
         return Err(AppError::Message(String::from("SSH username is required")));

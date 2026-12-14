@@ -4,6 +4,8 @@ export type CloseAction = 'ask' | 'minimizeToTray' | 'exit'
 export type StartMode = 'strict' | 'partial'
 
 export interface BehaviorSettings {
+  healthInterval: number
+  healthNotifications: boolean
   startMode: StartMode
   startMinimized: boolean
   autoStartProfile: boolean

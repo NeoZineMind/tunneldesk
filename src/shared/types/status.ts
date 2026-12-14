@@ -22,7 +22,17 @@ export interface StartupReport {
   message: string
 }
 
+export interface ServiceMetrics {
+  checkedAt: number | null
+  latencyMs: number | null
+  consecutiveFailures: number
+  activeConnections: number
+  uploadedBytes: number
+  downloadedBytes: number
+}
+
 export interface ServiceStatus {
+  metrics?: ServiceMetrics
   serviceId: string
   state: ServiceState
   message: string

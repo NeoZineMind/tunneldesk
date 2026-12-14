@@ -87,6 +87,10 @@ impl Default for SshSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BehaviorSettings {
+    #[serde(default = "default_health_interval")]
+    pub health_interval: u64,
+    #[serde(default = "default_health_notifications")]
+    pub health_notifications: bool,
     #[serde(default)]
     pub start_mode: StartMode,
     pub start_minimized: bool,
@@ -102,9 +106,18 @@ pub struct BehaviorSettings {
     pub close_action: CloseAction,
 }
 
+fn default_health_interval() -> u64 {
+    60
+}
+fn default_health_notifications() -> bool {
+    true
+}
+
 impl Default for BehaviorSettings {
     fn default() -> Self {
         Self {
+            health_interval: default_health_interval(),
+            health_notifications: default_health_notifications(),
             start_mode: StartMode::Strict,
             start_minimized: false,
             auto_start_profile: false,
@@ -330,6 +343,8 @@ pub struct StartupReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
+    #[serde(default)]
+    pub metrics: crate::metrics::Metrics,
     pub service_id: String,
     pub state: ServiceState,
     pub message: String,

@@ -12,8 +12,18 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("credential error: {0}")]
     Credential(String),
+    #[error("SSH 主机指纹 {0}")]
+    PresentedKey(String),
+    #[error("{0}")]
+    HostKey(String),
     #[error("ssh error: {0}")]
     Ssh(String),
+}
+
+impl From<russh::Error> for AppError {
+    fn from(value: russh::Error) -> Self {
+        Self::Ssh(value.to_string())
+    }
 }
 
 impl From<anyhow::Error> for AppError {

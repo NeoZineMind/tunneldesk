@@ -84,6 +84,63 @@ export const useAppStore = defineStore('app', () => {
 
   const activeServices = computed(() => currentProfile.value.services.filter((service) => service.enabled))
   const profileTunnelIds = computed(() => Array.from(new Set(activeServices.value.map((service) => service.tunnelId))).filter(Boolean))
+  const favorites = ref<string[]>([])
+  function favoritesKey() {
+    return `tunneldesk:favorites:${currentProfile.value.id}`
+  }
+  watch(() => currentProfile.value.id, () => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(favoritesKey()) || '[]')
+      favorites.value = Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : []
+    } catch {
+      favorites.value = []
+    }
+  }, { immediate: true })
+
+  function toggleFavorite(id: string) {
+    const ids = new Set(favorites.value)
+    if (ids.has(id)) ids.delete(id)
+    else ids.add(id)
+    favorites.value = [...ids]
+    try {
+      window.localStorage.setItem(favoritesKey(), JSON.stringify(favorites.value))
+    } catch {
+      setMessage('info', '本机暂时无法持久保存收藏')
+    }
+  }
+
+  function batchEditServices(ids: string[], tunnelId?: string, group?: string) {
+    if (!allowServiceEdit() || !ids.length || (!tunnelId && group === undefined)) return false
+    if (tunnelId && !settings.value.tunnels.some((t) => t.id === tunnelId)) {
+      setMessage('error', '目标隧道不存在')
+      return false
+    }
+    const selected = new Set(ids)
+    const services = currentProfile.value.services
+    if (services.filter((s) => selected.has(s.id)).length !== selected.size) {
+      setMessage('error', '所选服务发生变化，请重新选择')
+      return false
+    }
+    const target = group === undefined ? undefined : normalizeServiceGroup(group)
+    if (target && [...target].length > 80) {
+      setMessage('error', '分组名称不能超过 80 个字符')
+      return false
+    }
+    let order = target == null ? 0 : nextServiceSortOrder(target)
+    currentProfile.value.services = services.map((service) => {
+      if (!selected.has(service.id)) return service
+      const next = { ...service, tunnelId: tunnelId || service.tunnelId }
+      if (target != null && target !== service.group) {
+        next.group = target
+        next.sortOrder = order
+        order += 10
+      }
+      return next
+    })
+    setMessage('info', `已修改 ${selected.size} 个服务，保存配置后生效`)
+    return true
+  }
+
   const orderedCurrentServices = computed(() => orderServices(currentProfile.value.services))
   const serviceGroups = computed<ServiceGroupView[]>(() => {
     const groups = new Map<string, ServiceGroupView>()
@@ -342,12 +399,62 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function persistTunnel(password?: string) {
-    const tunnel = currentTunnel.value
+    const tunnel = cloneSettings(settings.value).tunnels.find((t) => t.id === currentTunnel.value.id)
+    if (!tunnel) throw new Error('找不到要保存的隧道')
     await persistSettings()
     if (tunnel.ssh.authMethod === 'password' && password) {
       await usePasswordStore().save(tunnel.id, password)
+    } else if (tunnel.ssh.authMethod === 'privateKey' && password) {
+      await api.saveKeyPassphrase(tunnel.id, password)
     }
     await refreshStatus()
+  }
+
+  async function reviewHostKey() {
+    if (currentTunnelDirty.value) return
+    return withBusy(() => api.reviewHostKey(currentTunnel.value.id), 'SSH 主机指纹已核对')
+  }
+
+  let polling = false
+  let manualCheckSequence = 0
+  async function refreshLiveServices() {
+    if (polling || checkingServiceIds.value.length || !initialized.value || !statusReady.value || loading.value) return
+    if (!status.value.running && !settings.value.behavior.autoStartProfile) return
+    const request = statusRequestSequence
+    const check = manualCheckSequence
+    polling = true
+    try {
+      const live = await api.liveServices()
+      if (request !== statusRequestSequence || check !== manualCheckSequence || checkingServiceIds.value.length || loading.value) return
+      if (Boolean(live.length) !== status.value.running) {
+        await refreshStatus()
+        return
+      }
+      const byId = new Map(live.map((s) => [s.serviceId, s]))
+      status.value.services = status.value.services.map((s) => byId.get(s.serviceId) ?? s)
+    } finally {
+      polling = false
+    }
+  }
+
+  const checkingServiceIds = ref<string[]>([])
+  async function checkService(id: string) {
+    if (!status.value.running || loading.value || checkingServiceIds.value.includes(id)) return
+    const request = statusRequestSequence
+    const profile = currentProfile.value.id
+    manualCheckSequence += 1
+    checkingServiceIds.value.push(id)
+    try {
+      const result = await api.testService(id)
+      if (request !== statusRequestSequence || currentProfile.value.id !== profile || !status.value.running) return
+      status.value.services = status.value.services.map((s) => s.serviceId === id ? result : s)
+      const name = currentProfile.value.services.find((s) => s.id === id)?.name || ''
+      setMessage(result.state === 'healthy' ? 'success' : 'error', `${name} · ${result.message}`)
+    } catch (err) {
+      if (request === statusRequestSequence) setMessage('error', commandErrorMessage(err))
+    } finally {
+      checkingServiceIds.value = checkingServiceIds.value.filter((key) => key !== id)
+    }
   }
 
   async function saveTunnel(password?: string) {
@@ -1033,6 +1140,9 @@ export const useAppStore = defineStore('app', () => {
     serviceEditDisabledReason,
     profileSwitchDisabledReason,
     collapsedServiceGroups,
+    favorites,
+    toggleFavorite,
+    batchEditServices,
     toggleServiceGroup,
     discardProfilesChanges,
     continuingProfilesAction,
@@ -1072,6 +1182,10 @@ export const useAppStore = defineStore('app', () => {
     updateLaunchAtLogin,
     saveTunnel,
     testTunnel,
+    reviewHostKey,
+    refreshLiveServices,
+    checkingServiceIds,
+    checkService,
     clearTunnelPassword,
     saveProfiles,
     createProfile,

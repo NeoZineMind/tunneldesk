@@ -31,6 +31,29 @@ describe('ServicesTable', () => {
     })))
   })
 
+  it('pins a running service without changing the saved order and exposes current metrics', async () => {
+    const store = useAppStore()
+    store.initialized = true
+    store.statusReady = true
+    store.status.running = true
+    store.currentProfile.services = ['db', 'search'].map((id, index) => ({
+      ...defaultServiceDraft(), id, name: id, group: 'data', sortOrder: index * 10,
+    }))
+    store.status.services = [{
+      serviceId: 'search', state: 'healthy', message: 'ok',
+      metrics: { checkedAt: 100000, latencyMs: 42, activeConnections: 3, consecutiveFailures: 0, uploadedBytes: 2048, downloadedBytes: 1024 },
+    }]
+    const wrapper = mount({ components: { AntApp, ServicesTable }, template: '<AntApp><ServicesTable /></AntApp>' }, { attachTo: document.body })
+    await nextTick()
+    await wrapper.get('[aria-label="收藏 search"]').trigger('click')
+    expect(wrapper.find('tr[data-row-key]').attributes('data-row-key')).toBe('search')
+    expect(wrapper.text()).toContain('42 ms · 3 连接')
+    expect(wrapper.find('[title*="上传 2.0 KiB"]').exists()).toBe(true)
+    expect(store.currentProfile.services.map((s) => s.id)).toEqual(['db', 'search'])
+    await wrapper.get('[aria-label="取消收藏 search"]').trigger('click')
+    wrapper.unmount()
+  })
+
   it('expands filtered groups and restores collapse state when the filter clears', async () => {
     const store = useAppStore()
     store.initialized = true

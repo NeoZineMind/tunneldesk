@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { CheckCircleOutlined, SaveOutlined } from '@ant-design/icons-vue'
+import { open } from '@tauri-apps/plugin-dialog'
+import { api } from '@/shared/api/tauri'
+import { commandErrorMessage } from '@/shared/api/commandError'
 import PasswordField from './PasswordField.vue'
 import { portRule, requiredRule } from '@/shared/domain/validators'
 import { useAppStore } from '@/stores/appStore'
@@ -10,25 +13,76 @@ const store = useAppStore()
 const passwordStore = usePasswordStore()
 const formRef = ref()
 const passwordInput = ref('')
+const hasPassphrase = ref(false)
+const verifiedFingerprint = ref('')
+let refreshId = 0
+
+async function refreshPassphrase() {
+  const id = ++refreshId
+  hasPassphrase.value = false
+  const tunnel = store.currentTunnel
+  if (tunnel.ssh.authMethod !== 'privateKey') return
+  const saved = await api.hasKeyPassphrase(tunnel.id).catch(() => false)
+  if (id === refreshId) hasPassphrase.value = saved
+}
+
+async function chooseKey() {
+  const tunnel = store.currentTunnel
+  try {
+    const path = await open({ title: '选择 SSH 私钥文件', multiple: false, directory: false })
+    if (path && tunnel === store.currentTunnel) tunnel.ssh.identityFile = path
+  } catch (error) {
+    store.setMessage('error', commandErrorMessage(error))
+  }
+}
+
+async function clearPassphrase() {
+  const tunnelId = store.currentTunnel.id
+  try {
+    await api.clearKeyPassphrase(tunnelId)
+    if (store.currentTunnel.id === tunnelId) {
+      passwordInput.value = ''
+      await refreshPassphrase()
+    }
+    store.setMessage('success', '已清除保存的私钥口令')
+  } catch (error) {
+    store.setMessage('error', commandErrorMessage(error))
+  }
+}
+
+async function review() {
+  const id = store.currentTunnel.id
+  verifiedFingerprint.value = ''
+  const key = await store.reviewHostKey()
+  if (id === store.currentTunnel.id && !store.currentTunnelDirty) verifiedFingerprint.value = key ?? ''
+}
 const testFeedback = ref<{ type: 'success' | 'error'; text: string } | null>(null)
 
 const hasSavedPassword = computed(() => passwordStore.hasPassword(store.currentTunnel.id))
 const dirty = computed(() => store.currentTunnelDirty)
 
 watch(
-  () => store.currentTunnel.id,
+  [() => store.currentTunnel.id, () => store.currentTunnel.ssh.authMethod],
   () => {
     passwordInput.value = ''
     testFeedback.value = null
+    verifiedFingerprint.value = ''
+    void refreshPassphrase()
   },
   { immediate: true },
 )
+
+watch([() => store.currentTunnel.ssh.host, () => store.currentTunnel.ssh.port], () => {
+  verifiedFingerprint.value = ''
+  testFeedback.value = null
+})
 
 async function save() {
   await formRef.value?.validate()
   await store.saveTunnel(passwordInput.value)
   if (store.messageType === 'success') {
     passwordInput.value = ''
+    void refreshPassphrase()
   }
 }
 
@@ -41,6 +95,7 @@ async function test() {
   }
   if (store.messageType === 'success') {
     passwordInput.value = ''
+    void refreshPassphrase()
   }
 }
 </script>
@@ -53,7 +108,7 @@ async function test() {
         <a-tag v-if="dirty" color="warning" class="m-0">有未保存更改</a-tag>
       </div>
     </template>
-    <a-form ref="formRef" :model="store.currentTunnel" layout="vertical">
+    <a-form ref="formRef" :disabled="store.loading" :model="store.currentTunnel" layout="vertical">
       <div class="grid grid-cols-1 gap-x-4 md:grid-cols-2">
         <a-form-item label="名称" name="name" :rules="[requiredRule('请填写隧道名称')]">
           <a-input v-model:value="store.currentTunnel.name" />
@@ -88,9 +143,28 @@ async function test() {
             @clear="store.clearTunnelPassword(store.currentTunnel.id)"
           />
         </a-form-item>
-        <a-form-item v-if="store.currentTunnel.ssh.authMethod === 'privateKey'" label="Identity File" :name="['ssh', 'identityFile']">
-          <a-input v-model:value="store.currentTunnel.ssh.identityFile" />
-        </a-form-item>
+        <template v-if="store.currentTunnel.ssh.authMethod === 'privateKey'">
+          <a-form-item label="SSH 私钥文件" :name="['ssh', 'identityFile']" :rules="[requiredRule('请选择私钥文件')]">
+            <div class="flex gap-2">
+              <a-input v-model:value="store.currentTunnel.ssh.identityFile" placeholder="私钥文件的绝对路径" />
+              <a-button :disabled="store.loading" @click="chooseKey">选择文件</a-button>
+            </div>
+          </a-form-item>
+          <a-form-item label="私钥口令" extra="未加密的私钥可留空。口令单独存入系统凭据库。">
+            <div class="flex gap-2">
+              <a-input-password v-model:value="passwordInput" autocomplete="new-password" :placeholder="hasPassphrase ? '已保存，留空保留原口令' : '可选'" />
+              <a-button v-if="hasPassphrase" :disabled="store.loading" @click="clearPassphrase">清除口令</a-button>
+            </div>
+          </a-form-item>
+        </template>
+        <p v-if="store.currentTunnel.ssh.authMethod === 'agent'" class="text-sm text-[var(--text-muted)]">使用系统 OpenSSH Agent 中已加载的密钥。请先启动代理并加载密钥。</p>
+      </div>
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--panel-subtle)] p-3">
+        <div class="min-w-0 flex-1">
+          <div class="font-medium">SSH 主机指纹</div>
+          <p class="mb-0 mt-1 break-all text-xs text-[var(--text-muted)]">{{ verifiedFingerprint || (store.status.running ? '请先停止服务再核对指纹。' : dirty ? '保存隧道后可核对服务器指纹。' : '首次连接需确认指纹。若指纹变化，请先联系管理员核实。') }}</p>
+        </div>
+        <a-button :disabled="dirty || store.loading || store.status.running || !store.currentTunnel.ssh.host" @click="review">核对指纹</a-button>
       </div>
       <a-alert
         v-if="testFeedback"

@@ -10,9 +10,8 @@ use crate::error::{to_command_error, AppError};
 use crate::health;
 use crate::hosts;
 use crate::model::{
-    AppSettings, AppStatus, AuthMethod, ConfigBackupInfo, ConfigRestoreResult, LogEntry,
-    ProfilesFile, ServiceConfig, ServiceProfile, ServiceState, ServiceStatus, TunnelConfig,
-    TunnelStatus,
+    AppSettings, AppStatus, ConfigBackupInfo, ConfigRestoreResult, LogEntry, ProfilesFile,
+    ServiceConfig, ServiceProfile, ServiceState, ServiceStatus, TunnelConfig, TunnelStatus,
 };
 use crate::profile_transfer::{ProfilesImportApplyResult, ProfilesImportPreview, TunnelMapping};
 use crate::startup;
@@ -111,41 +110,77 @@ pub fn apply_profiles_import(
 }
 
 #[tauri::command]
-pub fn save_tunnel_password(tunnel_id: String, value: String) -> CommandResult<()> {
+pub fn save_tunnel_password(
+    tunnel_id: String,
+    value: String,
+    passphrase: Option<bool>,
+) -> CommandResult<()> {
     if value.is_empty() {
         return Err(String::from("SSH password cannot be empty"));
     }
     let settings = config::load_settings().map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
-    credential::save_secret(&credential::tunnel_password_key(&tunnel.id), &value)
-        .map_err(to_command_error)
+    credential::save_secret(
+        &credential::secret_key(&tunnel.id, passphrase.unwrap_or(false)),
+        &value,
+    )
+    .map_err(to_command_error)
 }
 
 #[tauri::command]
-pub fn delete_tunnel_password(tunnel_id: String) -> CommandResult<()> {
+pub fn delete_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> CommandResult<()> {
     let settings = config::load_settings().map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
-    credential::delete_secret(&credential::tunnel_password_key(&tunnel.id))
-        .map_err(to_command_error)
-}
-
-#[tauri::command]
-pub fn has_tunnel_password(tunnel_id: String) -> CommandResult<bool> {
-    let settings = config::load_settings().map_err(to_command_error)?;
-    let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
-    Ok(credential::has_secret(&credential::tunnel_password_key(
+    credential::delete_secret(&credential::secret_key(
         &tunnel.id,
+        passphrase.unwrap_or(false),
+    ))
+    .map_err(to_command_error)
+}
+
+#[tauri::command]
+pub fn has_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> CommandResult<bool> {
+    let settings = config::load_settings().map_err(to_command_error)?;
+    let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
+    Ok(credential::has_secret(&credential::secret_key(
+        &tunnel.id,
+        passphrase.unwrap_or(false),
     )))
 }
 
 #[tauri::command]
-pub async fn test_ssh(tunnel_id: String) -> CommandResult<()> {
+pub async fn review_host_key(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    tunnel_id: String,
+) -> CommandResult<String> {
+    let _operation = state.operation.lock().await;
+    if !state
+        .tunnels
+        .lock()
+        .map_err(|_| "Tunnel state lock is poisoned")?
+        .is_empty()
+    {
+        return Err("请停止服务后再核对 SSH 主机指纹".into());
+    }
+    let settings = config::load_settings().map_err(to_command_error)?;
+    let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
+    validation::validate_tunnel_for_connection(&tunnel).map_err(to_command_error)?;
+    crate::host_key::resolve(&tunnel.ssh, Some(&app), true)
+        .await
+        .map_err(to_command_error)
+}
+
+#[tauri::command]
+pub async fn test_ssh(app: tauri::AppHandle, tunnel_id: String) -> CommandResult<()> {
     let settings = config::load_settings().map_err(to_command_error)?;
     validation::validate_settings(&settings).map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
     validation::validate_tunnel_for_connection(&tunnel).map_err(to_command_error)?;
-    let password = password_for_tunnel(&tunnel).map_err(to_command_error)?;
-    tunnel::test_ssh(&tunnel.ssh, password)
+    let login = credential::login(&tunnel, Some(&app))
+        .await
+        .map_err(to_command_error)?;
+    tunnel::test_ssh(&tunnel.ssh, login)
         .await
         .map_err(to_command_error)
 }
@@ -179,25 +214,36 @@ pub async fn check_profile_start(
 
 #[tauri::command]
 pub async fn start_profile(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     mode: Option<crate::model::StartMode>,
 ) -> CommandResult<AppStatus> {
-    start_profile_with_mode(state.inner(), mode, false).await
+    start_profile_with_mode(state.inner(), mode, false, Some(&app)).await
 }
 
 pub async fn start_profile_for_state(state: &AppState) -> CommandResult<AppStatus> {
-    start_profile_with_mode(state, None, false).await
+    start_profile_with_mode(state, None, false, None).await
 }
 
 #[tauri::command]
-pub async fn retry_skipped_services(state: State<'_, AppState>) -> CommandResult<AppStatus> {
-    start_profile_with_mode(state.inner(), Some(crate::model::StartMode::Partial), true).await
+pub async fn retry_skipped_services(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<AppStatus> {
+    start_profile_with_mode(
+        state.inner(),
+        Some(crate::model::StartMode::Partial),
+        true,
+        Some(&app),
+    )
+    .await
 }
 
 async fn start_profile_with_mode(
     state: &AppState,
     mode: Option<crate::model::StartMode>,
     retry: bool,
+    app: Option<&tauri::AppHandle>,
 ) -> CommandResult<AppStatus> {
     let _operation = state.operation.lock().await;
     let settings = config::load_settings().map_err(to_command_error)?;
@@ -265,6 +311,7 @@ async fn start_profile_with_mode(
         return Err(String::from("No enabled services in profile"));
     }
     let execution = crate::profile_start::start(
+        app,
         &settings,
         &profile.id,
         &candidates,
@@ -481,6 +528,7 @@ fn service_statuses_for_profile(
         .map(|service| {
             if !service.enabled {
                 return ServiceStatus {
+                    metrics: Default::default(),
                     service_id: service.id.clone(),
                     state: ServiceState::Disabled,
                     message: String::from("Disabled"),
@@ -489,6 +537,7 @@ fn service_statuses_for_profile(
 
             if !running_tunnel_ids.contains(&service.tunnel_id) {
                 return ServiceStatus {
+                    metrics: Default::default(),
                     service_id: service.id.clone(),
                     state: ServiceState::Stopped,
                     message: String::from("Tunnel is not running"),
@@ -499,6 +548,7 @@ fn service_statuses_for_profile(
                 .get(&service.id)
                 .cloned()
                 .unwrap_or_else(|| ServiceStatus {
+                    metrics: Default::default(),
                     service_id: service.id.clone(),
                     state: ServiceState::Error,
                     message: String::from("Service runtime status is unavailable"),
@@ -508,46 +558,34 @@ fn service_statuses_for_profile(
 }
 
 #[tauri::command]
-pub fn test_service(
+pub fn live_services(state: State<'_, AppState>) -> CommandResult<Vec<ServiceStatus>> {
+    let guard = state
+        .tunnels
+        .lock()
+        .map_err(|_| "Tunnel state lock is poisoned")?;
+    Ok(guard
+        .values()
+        .flat_map(|runtime| runtime.service_statuses())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn test_service(
     state: State<'_, AppState>,
     service_id: String,
 ) -> CommandResult<ServiceStatus> {
-    let status = get_status_for_state(state.inner())?;
-    let managed_status = status
-        .services
-        .iter()
-        .find(|service| service.service_id == service_id);
-    if let Some(service) = managed_status {
-        if !matches!(service.state, ServiceState::Healthy) {
-            return Ok(service.clone());
-        }
-    }
-    let profiles = config::load_profiles().map_err(to_command_error)?;
-    for profile in profiles
-        .profiles
-        .into_iter()
-        .filter(|profile| profile.id == status.current_profile_id)
-    {
-        if let Some(service) = profile
-            .services
-            .into_iter()
-            .find(|service| service.id == service_id)
-        {
-            if managed_status.is_none() {
-                return Ok(ServiceStatus {
-                    service_id,
-                    state: if service.enabled {
-                        ServiceState::Stopped
-                    } else {
-                        ServiceState::Disabled
-                    },
-                    message: String::from("Service runtime is not running"),
-                });
-            }
-            return Ok(health::service_status(&service));
-        }
-    }
-    Err(format!("Service not found: {service_id}"))
+    let probe = state
+        .tunnels
+        .lock()
+        .map_err(|_| "Tunnel state lock is poisoned")?
+        .values()
+        .find_map(|r| r.probes().find(|probe| probe.service.id == service_id))
+        .ok_or_else(|| String::from("服务未运行，请先启动或重试已跳过的服务"))?;
+    probe
+        .run()
+        .await
+        .map(|(status, _)| status)
+        .map_err(to_command_error)
 }
 
 #[tauri::command]
@@ -710,14 +748,6 @@ fn tunnel_by_id(settings: &AppSettings, tunnel_id: &str) -> Result<TunnelConfig,
         .ok_or_else(|| AppError::Message(format!("Tunnel not found: {tunnel_id}")))
 }
 
-fn password_for_tunnel(tunnel: &TunnelConfig) -> Result<Option<String>, AppError> {
-    if tunnel.ssh.auth_method != AuthMethod::Password {
-        return Ok(None);
-    }
-    let key = credential::tunnel_password_key(&tunnel.id);
-    Ok(Some(credential::get_secret(&key)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,6 +775,7 @@ mod tests {
         let runtime_statuses = HashMap::from([(
             String::from("mysql"),
             ServiceStatus {
+                metrics: Default::default(),
                 service_id: String::from("mysql"),
                 state: ServiceState::Error,
                 message: String::from("Failed to open channel (AdministrativelyProhibited)"),
