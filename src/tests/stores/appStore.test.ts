@@ -26,6 +26,9 @@ const mockApi = vi.hoisted(() => ({
   previewProfilesImport: vi.fn(),
   applyProfilesImport: vi.fn(),
   saveTunnelPassword: vi.fn(),
+  saveKeyPassphrase: vi.fn(),
+  liveServices: vi.fn(),
+  reviewHostKey: vi.fn(),
   deleteTunnelPassword: vi.fn(),
   hasTunnelPassword: vi.fn(),
   testSsh: vi.fn(),
@@ -86,6 +89,71 @@ describe('appStore', () => {
     const store = useAppStore()
     store.initialized = true
     store.statusReady = true
+  })
+
+  it('saves only the private key passphrase in its own credential and never persists an agent secret', async () => {
+    const store = useAppStore()
+    await store.refresh()
+    Object.assign(store.currentTunnel.ssh, { authMethod: 'privateKey', identityFile: 'test.key' })
+    await store.testTunnel('isolated-test-passphrase')
+    expect(mockApi.saveKeyPassphrase).toHaveBeenCalledWith('default', 'isolated-test-passphrase')
+    expect(mockApi.testSsh).toHaveBeenCalledWith('default')
+    store.currentTunnel.ssh.authMethod = 'agent'
+    await store.testTunnel('isolated-test-ignore')
+    expect(mockApi.saveKeyPassphrase).toHaveBeenCalledTimes(1)
+    expect(mockApi.saveTunnelPassword).not.toHaveBeenCalled()
+    expect(JSON.stringify(mockApi.saveSettings.mock.calls)).not.toContain('isolated-test-')
+  })
+
+  it('validates a whole batch before changing the draft, and refuses edits while running', () => {
+    const store = useAppStore()
+    store.settings.tunnels.push({ ...store.currentTunnel, id: 'new' })
+    store.currentProfile.services = [serviceDraft(), { ...serviceDraft(), id: 'redis', group: 'untouched' }]
+    const before = JSON.stringify(store.currentProfile)
+    expect(store.batchEditServices(['mysql', 'missing'], 'new', 'data')).toBe(false)
+    expect(store.batchEditServices(['mysql'], 'missing', 'data')).toBe(false)
+    expect(JSON.stringify(store.currentProfile)).toBe(before)
+    expect(store.batchEditServices(['mysql'], 'new', ' data ')).toBe(true)
+    expect(store.currentProfile.services[0]).toMatchObject({ tunnelId: 'new', group: 'data' })
+    expect(store.currentProfile.services[1].group).toBe('untouched')
+    expect(mockApi.saveProfiles).not.toHaveBeenCalled()
+    store.status.running = true
+    expect(store.batchEditServices(['mysql'], 'default', '')).toBe(false)
+    expect(store.currentProfile.services[0].group).toBe('data')
+  })
+
+  it('restores favorites separately for each profile', async () => {
+    const store = useAppStore()
+    const first = store.currentProfile.id
+    store.profiles.profiles.push({ ...store.currentProfile, id: 'other' })
+    store.toggleFavorite('mysql')
+    store.settings.currentProfileId = 'other'
+    await flushPromises()
+    expect(store.favorites).toEqual([])
+    store.settings.currentProfileId = first
+    await flushPromises()
+    expect(store.favorites).toEqual(['mysql'])
+    store.toggleFavorite('mysql')
+  })
+
+  it('retains skipped rows and ignores a stale poll after a faster manual probe', async () => {
+    const store = useAppStore()
+    const skipped = { serviceId: 'redis', state: 'skipped' as const, message: 'busy' }
+    const old = { serviceId: 'mysql', state: 'error' as const, message: 'offline' }
+    const live = { ...old, state: 'healthy' as const, message: 'ok' }
+    store.status.running = true
+    store.status.services = [skipped, old]
+    mockApi.liveServices.mockResolvedValueOnce([live])
+    await store.refreshLiveServices()
+    expect(store.status.services).toEqual([skipped, live])
+    const pending = deferred<typeof old[]>()
+    mockApi.liveServices.mockReturnValueOnce(pending.promise)
+    const refreshing = store.refreshLiveServices()
+    mockApi.testService.mockResolvedValueOnce(live)
+    await store.checkService('mysql')
+    pending.resolve([old])
+    await refreshing
+    expect(store.status.services).toEqual([skipped, live])
   })
 
   it('serializes settings writes and coalesces later edits without overwriting them', async () => {

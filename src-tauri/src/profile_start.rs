@@ -6,8 +6,8 @@ use crate::error::{AppError, AppResult};
 use crate::hosts;
 use crate::listener_diagnostics::{exclude_failed_domains, prepare_listeners, BoundListeners};
 use crate::model::{
-    AppSettings, AuthMethod, ServiceConfig, StartMode, StartupIssue, StartupIssueKind,
-    StartupOutcome, StartupReport, TunnelConfig,
+    AppSettings, ServiceConfig, StartMode, StartupIssue, StartupIssueKind, StartupOutcome,
+    StartupReport, TunnelConfig,
 };
 use crate::tunnel::{self, TunnelRuntime};
 use crate::validation;
@@ -42,9 +42,9 @@ trait Backend {
     fn write_hosts(&self, services: &[ServiceConfig]) -> AppResult<()>;
 }
 
-pub struct RealBackend;
+pub struct RealBackend<'a>(Option<&'a tauri::AppHandle>);
 
-impl Backend for RealBackend {
+impl Backend for RealBackend<'_> {
     type Runtime = TunnelRuntime;
     type Resources = (
         std::sync::Arc<tunnel::SshSessionManager>,
@@ -64,14 +64,12 @@ impl Backend for RealBackend {
             )));
         }
         validation::validate_tunnel_for_connection(&tunnel)?;
-        let password = if resources.is_none() && tunnel.ssh.auth_method == AuthMethod::Password {
-            Some(credential::get_secret(&credential::tunnel_password_key(
-                &tunnel.id,
-            ))?)
+        let login = if resources.is_none() {
+            Some(credential::login(&tunnel, self.0).await?)
         } else {
             None
         };
-        tunnel::start(tunnel, listeners, password, resources).await
+        tunnel::start(tunnel, listeners, login, resources).await
     }
 
     fn write_hosts(&self, services: &[ServiceConfig]) -> AppResult<()> {
@@ -226,6 +224,7 @@ async fn execute<B: Backend>(
 }
 
 pub async fn start(
+    app: Option<&tauri::AppHandle>,
     settings: &AppSettings,
     profile_id: &str,
     candidates: &[ServiceConfig],
@@ -240,7 +239,7 @@ pub async fn start(
     mode: StartMode,
 ) -> StartExecution<TunnelRuntime> {
     execute(
-        &RealBackend,
+        &RealBackend(app),
         settings,
         profile_id,
         candidates,

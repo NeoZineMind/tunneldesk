@@ -73,6 +73,26 @@ onBeforeUnmount(() => {
     <section class="settings-panel">
       <div class="settings-panel-head">
         <div class="card-title">
+          <span class="card-title-main">服务健康检查</span>
+        </div>
+      </div>
+      <div class="settings-panel-body settings-panel-body-flush">
+        <div class="settings-row">
+          <div><div class="settings-row-title">检测间隔</div><div class="settings-row-description">通过 SSH 检查正在运行的远端端口。网络恢复或电脑唤醒后会提前检查。</div></div>
+          <a-select v-model:value="store.settings.behavior.healthInterval" :disabled="store.settingsControlsDisabled" aria-label="检测间隔" style="width: 140px" @change="saveBehavior">
+            <a-select-option v-for="interval in [0, 15, 30, 60, 120, 300, 600]" :key="interval" :value="interval">{{ !interval ? '关闭' : interval < 60 ? interval + ' 秒' : interval / 60 + ' 分钟' }}</a-select-option>
+          </a-select>
+        </div>
+        <div class="settings-row">
+          <div><div class="settings-row-title">异常桌面提醒</div><div class="settings-row-description">同一服务连续 3 次检查失败后提醒一次，恢复后重新计数。</div></div>
+          <a-switch v-model:checked="store.settings.behavior.healthNotifications" :disabled="store.settingsControlsDisabled || !store.settings.behavior.healthInterval" aria-label="异常桌面提醒" @change="saveBehavior" />
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-panel">
+      <div class="settings-panel-head">
+        <div class="card-title">
           <span class="card-title-main">启动行为</span>
         </div>
       </div>

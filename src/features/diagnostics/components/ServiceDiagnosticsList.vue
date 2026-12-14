@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { displayServiceStatus } from '@/shared/domain/serviceStatus'
 import { useAppStore } from '@/stores/appStore'
+import ServiceMetrics from '@/shared/ui/ServiceMetrics.vue'
 import StatusTag from '@/shared/ui/StatusTag.vue'
 
 const store = useAppStore()
@@ -29,7 +30,13 @@ watch(selectedId, async (id) => {
       <a-list v-else :data-source="serviceRows">
         <template #renderItem="{ item }">
           <a-list-item class="diagnostic-service" :class="{ 'diagnostic-service-selected': selectedId === item.service.id }" :data-service-id="item.service.id" tabindex="-1">
-            <a-list-item-meta :title="item.service.name" :description="item.status.message" />
+            <a-list-item-meta :title="item.service.name">
+              <template #description>
+                <div>{{ item.status.message }}</div>
+                <ServiceMetrics :status="item.status" />
+              </template>
+            </a-list-item-meta>
+            <a-button v-if="store.status.running && item.service.enabled && item.status.state !== 'skipped'" type="link" size="small" :loading="store.checkingServiceIds.includes(item.service.id)" @click="store.checkService(item.service.id)">重新检测</a-button>
             <StatusTag :state="item.status.state" />
           </a-list-item>
         </template>

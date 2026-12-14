@@ -71,7 +71,9 @@ pub fn load_settings() -> AppResult<AppSettings> {
 pub fn save_settings(settings: &AppSettings) -> AppResult<()> {
     let mut normalized = settings.clone();
     normalize_settings_credentials(&mut normalized);
-    write_json_atomic(settings_path()?, &normalized)
+    write_json_atomic(settings_path()?, &normalized)?;
+    crate::monitor::configure(&normalized.behavior);
+    Ok(())
 }
 
 pub fn load_profiles() -> AppResult<ProfilesFile> {
@@ -363,6 +365,7 @@ fn default_ssh_value() -> serde_json::Value {
 pub fn normalize_settings_credentials(settings: &mut AppSettings) {
     for tunnel in &mut settings.tunnels {
         tunnel.ssh.password_credential_key = credential::tunnel_password_key(&tunnel.id);
+        tunnel.ssh.key_passphrase_credential_key = credential::secret_key(&tunnel.id, true);
     }
 }
 
@@ -383,7 +386,7 @@ fn migrate_password_credentials(settings: &AppSettings) {
     }
 }
 
-fn write_json_atomic<T>(path: PathBuf, value: &T) -> AppResult<()>
+pub(crate) fn write_json_atomic<T>(path: PathBuf, value: &T) -> AppResult<()>
 where
     T: serde::Serialize,
 {

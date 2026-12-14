@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::credential::Login;
+use crate::host_key::ClientHandler;
 use russh::client;
-use ssh_key::PublicKey;
 use tokio::io::copy_bidirectional;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, Mutex};
@@ -26,19 +27,6 @@ pub(crate) type SharedServiceStatuses = Arc<RwLock<HashMap<String, ServiceStatus
 
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FORWARDING_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Clone)]
-struct ClientHandler;
-
-impl client::Handler for ClientHandler {
-    type Error = russh::Error;
-
-    async fn check_server_key(&mut self, _: &PublicKey) -> Result<bool, Self::Error> {
-        // MVP policy: accept the presented key. A later version should persist and compare
-        // fingerprints before authentication.
-        Ok(true)
-    }
-}
 
 pub struct TunnelRuntime {
     stop_txs: Vec<broadcast::Sender<()>>,
@@ -84,12 +72,27 @@ impl TunnelRuntime {
     pub fn resources(&self) -> (Arc<SshSessionManager>, SharedServiceStatuses) {
         (Arc::clone(&self.ssh), Arc::clone(&self.service_statuses))
     }
+    pub(crate) fn probes(&self) -> impl Iterator<Item = Probe> + '_ {
+        self.services.iter().map(|service| Probe {
+            service: service.clone(),
+            ssh: self.ssh.clone(),
+            statuses: self.service_statuses.clone(),
+            listener_failed: self
+                .listener_tasks
+                .get(&service.id)
+                .is_none_or(JoinHandle::is_finished),
+        })
+    }
+
     pub fn service_statuses(&self) -> Vec<ServiceStatus> {
         let guard = match self.service_statuses.read() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.values().cloned().collect()
+        self.services
+            .iter()
+            .filter_map(|s| guard.get(&s.id).cloned())
+            .collect()
     }
 
     pub async fn stop(self) {
@@ -110,24 +113,24 @@ type SshHandle = Arc<client::Handle<ClientHandler>>;
 
 pub(crate) struct SshSessionManager {
     settings: SshSettings,
-    password: Option<String>,
+    login: Login,
     current: Mutex<Option<SshHandle>>,
     stopped: AtomicBool,
 }
 
 impl SshSessionManager {
-    async fn new(settings: SshSettings, password: Option<String>) -> AppResult<Self> {
+    async fn new(settings: SshSettings, login: Login) -> AppResult<Self> {
         let handle = Arc::new(
             with_ssh_timeout(
                 "SSH connection",
                 SSH_CONNECT_TIMEOUT,
-                connect_and_authenticate(&settings, password.clone()),
+                connect_and_authenticate(&settings, &login),
             )
             .await?,
         );
         Ok(Self {
             settings,
-            password,
+            login,
             current: Mutex::new(Some(handle)),
             stopped: AtomicBool::new(false),
         })
@@ -192,7 +195,7 @@ impl SshSessionManager {
             match with_ssh_timeout(
                 "SSH connection",
                 SSH_CONNECT_TIMEOUT,
-                connect_and_authenticate(&self.settings, self.password.clone()),
+                connect_and_authenticate(&self.settings, &self.login),
             )
             .await
             {
@@ -207,6 +210,7 @@ impl SshSessionManager {
                     info!(attempt, "SSH reconnect succeeded");
                     return Ok(Arc::new(handle));
                 }
+                Err(error @ AppError::HostKey(_)) => return Err(error),
                 Err(error) => {
                     let delay = reconnect_delay(attempt);
                     warn!(
@@ -246,11 +250,11 @@ impl SshSessionManager {
     }
 }
 
-pub async fn test_ssh(settings: &SshSettings, password: Option<String>) -> AppResult<()> {
+pub async fn test_ssh(settings: &SshSettings, login: Login) -> AppResult<()> {
     let handle = with_ssh_timeout(
         "SSH connection",
         SSH_CONNECT_TIMEOUT,
-        connect_and_authenticate(settings, password),
+        connect_and_authenticate(settings, &login),
     )
     .await?;
     handle
@@ -267,7 +271,7 @@ pub async fn test_ssh(settings: &SshSettings, password: Option<String>) -> AppRe
 pub async fn start(
     tunnel: TunnelConfig,
     mut listeners: BoundListeners,
-    password: Option<String>,
+    login: Option<Login>,
     existing: Option<(Arc<SshSessionManager>, SharedServiceStatuses)>,
 ) -> AppResult<(TunnelRuntime, Vec<StartupIssue>)> {
     let enabled_services = listeners
@@ -278,7 +282,13 @@ pub async fn start(
     let (ssh_manager, service_statuses) = match existing {
         Some(resources) => resources,
         None => (
-            Arc::new(SshSessionManager::new(tunnel.ssh.clone(), password).await?),
+            Arc::new(
+                SshSessionManager::new(
+                    tunnel.ssh.clone(),
+                    login.ok_or_else(|| AppError::HostKey("缺少已确认的 SSH 身份".into()))?,
+                )
+                .await?,
+            ),
             initial_service_statuses(&enabled_services),
         ),
     };
@@ -412,6 +422,7 @@ fn initial_service_statuses(services: &[ServiceConfig]) -> SharedServiceStatuses
                 (
                     service.id.clone(),
                     ServiceStatus {
+                        metrics: Default::default(),
                         service_id: service.id.clone(),
                         state: ServiceState::Checking,
                         message: String::from("Checking SSH forwarding"),
@@ -432,14 +443,80 @@ fn update_service_status(
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.insert(
-        service_id.to_string(),
-        ServiceStatus {
-            service_id: service_id.to_string(),
-            state,
-            message,
-        },
-    );
+    if let Some(status) = guard.get_mut(service_id) {
+        if matches!(state, ServiceState::Healthy) {
+            status.metrics.consecutive_failures = 0;
+        }
+        status.state = state;
+        status.message = message;
+    }
+}
+
+pub(crate) struct Probe {
+    pub service: ServiceConfig,
+    ssh: Arc<SshSessionManager>,
+    statuses: SharedServiceStatuses,
+    listener_failed: bool,
+}
+
+impl Probe {
+    pub async fn run(self) -> AppResult<(ServiceStatus, bool)> {
+        let stopped = || AppError::Message("服务已停止".into());
+        let lock = self
+            .statuses
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.service.id)
+            .ok_or_else(stopped)?
+            .metrics
+            .checking
+            .clone();
+        let _guard = lock
+            .try_lock()
+            .map_err(|_| AppError::Message("服务正在检测中".into()))?;
+        if self.ssh.is_stopped() {
+            return Err(stopped());
+        }
+        let started = Instant::now();
+        let result = if self.listener_failed {
+            Err(AppError::Message(
+                "本地监听已结束，请重新启动当前环境".into(),
+            ))
+        } else {
+            preflight_service(&self.ssh, &self.service).await
+        };
+        if self.ssh.is_stopped() {
+            return Err(stopped());
+        }
+        let healthy = result.is_ok();
+        let (state, message) = match result {
+            Ok(()) => (ServiceState::Healthy, "SSH 转发可达".to_owned()),
+            Err(error) => {
+                let message = if self.listener_failed || matches!(error, AppError::HostKey(_)) {
+                    error.to_string()
+                } else if self
+                    .ssh
+                    .current
+                    .try_lock()
+                    .is_ok_and(|s| s.as_ref().is_some_and(|h| !h.is_closed()))
+                {
+                    format!("远端服务不可达或转发被拒绝：{error}")
+                } else {
+                    format!("SSH 连接中断，等待重连：{error}")
+                };
+                (ServiceState::Error, message)
+            }
+        };
+        let mut statuses = self.statuses.write().unwrap_or_else(|e| e.into_inner());
+        let status = statuses.get_mut(&self.service.id).ok_or_else(stopped)?;
+        if !Arc::ptr_eq(&status.metrics.checking, &lock) {
+            return Err(stopped());
+        }
+        let alert = status.metrics.record(healthy, started.elapsed());
+        status.state = state;
+        status.message = message;
+        Ok((status.clone(), alert))
+    }
 }
 
 async fn preflight_services(
@@ -456,29 +533,11 @@ async fn preflight_services(
         let statuses = Arc::clone(&statuses);
         let tunnel_id = tunnel_id.to_string();
         tasks.spawn(async move {
-            match preflight_service(&ssh, &service).await {
-                Ok(()) => update_service_status(
-                    &statuses,
-                    &service.id,
-                    ServiceState::Healthy,
-                    String::from("SSH forwarding is available"),
-                ),
-                Err(error) => {
-                    update_service_status(
-                        &statuses,
-                        &service.id,
-                        ServiceState::Error,
-                        error.to_string(),
-                    );
-                    error!(
-                        tunnel_id = %tunnel_id,
-                        service_id = %service.id,
-                        service_name = %service.name,
-                        domain = %service.domain,
-                        port = service.port,
-                        error = %error,
-                        "SSH forwarding preflight failed"
-                    );
+            let id=service.id.clone();
+            let probe=Probe{service,ssh,statuses,listener_failed:false};
+            if let Ok((status,_))=probe.run().await {
+                if matches!(status.state, ServiceState::Error) {
+                    error!(tunnel_id=%tunnel_id, service_id=%id, error=%status.message, "SSH forwarding preflight failed");
                 }
             }
         });
@@ -576,7 +635,7 @@ fn listener_permission_hint(port: u16) -> String {
 
 async fn connect_and_authenticate(
     settings: &SshSettings,
-    password: Option<String>,
+    login: &Login,
 ) -> AppResult<client::Handle<ClientHandler>> {
     let config = client::Config {
         keepalive_interval: Some(Duration::from_secs(settings.server_alive_interval)),
@@ -584,45 +643,91 @@ async fn connect_and_authenticate(
         ..Default::default()
     };
 
-    let addr = format!("{}:{}", settings.host, settings.port);
-    let mut handle = client::connect(Arc::new(config), addr, ClientHandler)
-        .await
-        .map_err(|error| AppError::Ssh(error.to_string()))?;
+    let mut handle = client::connect(
+        Arc::new(config),
+        (settings.host.trim(), settings.port),
+        ClientHandler(Some(login.fingerprint.clone())),
+    )
+    .await?;
 
+    let user = settings.username.as_str();
     match settings.auth_method {
         AuthMethod::Password => {
-            let password = password.ok_or_else(|| {
-                AppError::Credential(String::from(
-                    "SSH password is not saved in Credential Manager",
-                ))
-            })?;
-            let result = handle
-                .authenticate_password(settings.username.clone(), password)
-                .await
-                .map_err(|error| AppError::Ssh(error.to_string()))?;
-            if !result.success() {
-                return Err(AppError::Ssh(String::from(
-                    "SSH password authentication failed",
-                )));
+            let password = login
+                .secret
+                .as_deref()
+                .ok_or_else(|| AppError::Credential("请先保存 SSH 密码".into()))?;
+            if !handle
+                .authenticate_password(user, password)
+                .await?
+                .success()
+            {
+                return Err(AppError::Ssh("SSH 密码认证失败".into()));
             }
         }
         AuthMethod::PrivateKey => {
-            return Err(AppError::Ssh(String::from(
-                "Private key authentication is reserved in the UI but not implemented in this MVP",
-            )));
+            let path = settings.identity_file.clone();
+            let passphrase = login.secret.clone();
+            let key = tokio::task::spawn_blocking(move || {
+                russh::keys::load_secret_key(path, passphrase.as_deref())
+            })
+            .await
+            .map_err(|_| AppError::Ssh("读取私钥失败".into()))?
+            .map_err(|_| AppError::Ssh("无法读取私钥，请检查文件路径、格式和私钥口令".into()))?;
+            let hash = handle.best_supported_rsa_hash().await?.flatten();
+            let identity = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            if !handle
+                .authenticate_publickey(user, identity)
+                .await?
+                .success()
+            {
+                return Err(AppError::Ssh(
+                    "服务器拒绝了此私钥，请核对用户及公钥授权".into(),
+                ));
+            }
         }
         AuthMethod::Agent => {
-            return Err(AppError::Ssh(String::from(
-                "ssh-agent authentication is reserved in the UI but not implemented in this MVP",
-            )));
+            use russh::keys::agent::client::AgentClient;
+            #[cfg(windows)]
+            let agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await;
+            #[cfg(unix)]
+            let agent = AgentClient::connect_env().await;
+            let agent = agent.map_err(|_| {
+                AppError::Ssh("无法连接 OpenSSH Agent，请检查系统代理服务或 SSH_AUTH_SOCK".into())
+            })?;
+            authenticate_agent(&mut handle, user, agent).await?;
         }
     }
-
     Ok(handle)
 }
 
+async fn authenticate_agent<S: russh::keys::agent::client::AgentStream + Unpin + Send + 'static>(
+    handle: &mut client::Handle<ClientHandler>,
+    user: &str,
+    mut agent: russh::keys::agent::client::AgentClient<S>,
+) -> AppResult<()> {
+    let keys = agent
+        .request_identities()
+        .await
+        .map_err(|_| AppError::Ssh("无法读取 SSH Agent 公钥列表".into()))?;
+    if keys.is_empty() {
+        return Err(AppError::Ssh("SSH Agent 中没有已加载的密钥".into()));
+    }
+    let hash = handle.best_supported_rsa_hash().await?.flatten();
+    for key in keys {
+        let result = handle
+            .authenticate_publickey_with(user, key.public_key().into_owned(), hash, &mut agent)
+            .await
+            .map_err(|_| AppError::Ssh("SSH Agent 签名失败，请检查密钥是否已解锁".into()))?;
+        if result.success() {
+            return Ok(());
+        }
+    }
+    Err(AppError::Ssh("服务器拒绝了 SSH Agent 提供的密钥".into()))
+}
+
 async fn forward_connection(
-    mut inbound: TcpStream,
+    inbound: TcpStream,
     ssh: Arc<SshSessionManager>,
     service: ServiceConfig,
     service_statuses: SharedServiceStatuses,
@@ -651,6 +756,13 @@ async fn forward_connection(
             return Err(error);
         }
     };
+    let traffic = service_statuses
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&service.id)
+        .map(|s| s.metrics.traffic.clone())
+        .ok_or_else(|| AppError::Message("服务已停止".into()))?;
+    let mut inbound = crate::metrics::Metered::new(inbound, traffic);
     let mut outbound = channel.into_stream();
     match copy_bidirectional(&mut inbound, &mut outbound).await {
         Ok(_) => Ok(()),
@@ -755,6 +867,13 @@ mod tests {
     struct EchoServer;
     impl russh::server::Handler for EchoServer {
         type Error = russh::Error;
+        async fn auth_publickey(
+            &mut self,
+            _: &str,
+            _: &ssh_key::PublicKey,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
         async fn auth_password(
             &mut self,
             _: &str,
@@ -797,6 +916,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssh_discovery_and_pinned_private_key_login_on_loopback() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ssh = SshSettings {
+            host: "127.0.0.1".into(),
+            port: socket.local_addr().unwrap().port(),
+            username: "test".into(),
+            auth_method: AuthMethod::PrivateKey,
+            ..Default::default()
+        };
+        let key = |seed| {
+            ssh_key::PrivateKey::new(
+                ssh_key::private::KeypairData::Ed25519(
+                    ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]),
+                ),
+                "local-test",
+            )
+            .unwrap()
+        };
+        let host = key(15);
+        let expected = host
+            .public_key()
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+        let config = Arc::new(russh::server::Config {
+            keys: vec![host],
+            ..Default::default()
+        });
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = socket.accept().await {
+                let config = Arc::clone(&config);
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, socket, EchoServer).await
+                    {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        let fingerprint = crate::host_key::discover(&ssh).await.unwrap();
+        assert_eq!(fingerprint, expected);
+        let mismatch = test_ssh(
+            &ssh,
+            Login {
+                fingerprint: "different".into(),
+                secret: None,
+            },
+        )
+        .await;
+        assert!(matches!(mismatch, Err(AppError::HostKey(_))));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test_key");
+        ssh.identity_file = path.to_string_lossy().into_owned();
+        let user = key(23);
+        russh::keys::encode_pkcs8_pem(&user, std::fs::File::create(&path).unwrap()).unwrap();
+        let login = |secret| Login {
+            fingerprint: fingerprint.clone(),
+            secret,
+        };
+        test_ssh(&ssh, login(None)).await.unwrap();
+        russh::keys::encode_pkcs8_pem_encrypted(
+            &user,
+            b"test-only",
+            2048,
+            std::fs::File::create(&path).unwrap(),
+        )
+        .unwrap();
+        let err = test_ssh(&ssh, login(Some("invalid-test".into())))
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("invalid-test"));
+        test_ssh(&ssh, login(Some("test-only".into())))
+            .await
+            .unwrap();
+
+        // Exercise the signing protocol without accessing the user's system agent.
+        let (local, remote) = tokio::io::duplex(65536);
+        let agent_server = tokio::spawn(russh::keys::agent::server::serve(
+            futures_util::stream::iter([Ok(remote)]),
+            (),
+        ));
+        let mut agent = russh::keys::agent::client::AgentClient::connect(local);
+        agent.add_identity(&user, &[]).await.unwrap();
+        let mut handle = client::connect(
+            Arc::new(client::Config::default()),
+            (ssh.host.as_str(), ssh.port),
+            ClientHandler(Some(fingerprint.clone())),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            authenticate_agent(&mut handle, &ssh.username, agent),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        agent_server.await.unwrap().unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn real_ssh_retry_reuses_session_and_failed_retry_preserves_active_forwarding() {
         let server_socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_port = server_socket.local_addr().unwrap().port();
@@ -808,6 +1028,10 @@ mod tests {
             "test",
         )
         .unwrap();
+        let fingerprint = key
+            .public_key()
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
         let config = Arc::new(russh::server::Config {
             keys: vec![key],
             ..Default::default()
@@ -860,11 +1084,33 @@ mod tests {
             listener.local_addr().unwrap()
         );
         let first = (first, listener);
-        let (mut runtime, issues) = start(tunnel.clone(), vec![first], Some("test".into()), None)
-            .await
-            .unwrap();
+        let (mut runtime, issues) = start(
+            tunnel.clone(),
+            vec![first],
+            Some(Login {
+                fingerprint,
+                secret: Some("test".into()),
+            }),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(issues.is_empty());
         echo_through(first_port).await;
+        let mut probe = runtime.probes().next().unwrap();
+        probe.service.domain = "denied.example".into();
+        let (failed, _) = probe.run().await.unwrap();
+        assert!(matches!(failed.state, ServiceState::Error));
+        assert!(failed.message.contains("远端"));
+        let (restored, _) = runtime.probes().next().unwrap().run().await.unwrap();
+        assert!(matches!(restored.state, ServiceState::Healthy));
+        assert_eq!(restored.metrics.consecutive_failures, 0);
+        assert!(restored.metrics.checked_at.is_some());
+        assert!(restored.metrics.latency_ms.is_some());
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap()["metrics"]["uploadedBytes"],
+            4
+        );
 
         let denied = bind("denied", "denied.example").await;
         let denied_port = denied.0.port;
@@ -898,6 +1144,24 @@ mod tests {
             1,
             "retry should reuse the SSH session"
         );
+
+        let original = runtime.ssh.current_handle().await.unwrap();
+        original
+            .disconnect(russh::Disconnect::ByApplication, "test reconnect", "")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !original.is_closed() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let (recovered, _) = runtime.probes().next().unwrap().run().await.unwrap();
+        assert!(matches!(recovered.state, ServiceState::Healthy));
+        echo_through(first_port).await;
+        echo_through(second_port).await;
+        assert_eq!(accepts.load(Ordering::SeqCst), 2, "one new shared session");
         runtime.stop().await;
         assert!(crate::listener_diagnostics::bind_listener(
             format!("127.0.0.1:{first_port}").parse().unwrap()

@@ -74,12 +74,15 @@ async function devInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'start_profile':
     case 'retry_skipped_services':
       return defaultStatus() as T
+    case 'live_services':
     case 'check_profile_start':
       return [] as T
     case 'stop_profile':
       return { ...defaultStatus(), running: false } as T
     case 'read_logs':
       return (args?.revision === 'preview' ? null : { revision: 'preview', entries: sampleLogEntries() }) as T
+    case 'review_host_key':
+      throw new Error('请在桌面端核对 SSH 指纹')
     case 'check_local_listener':
     case 'suggest_local_port':
       throw new Error('请在桌面客户端中检查本地端口')
@@ -131,6 +134,13 @@ export const api = {
     invokeCommand<void>('save_tunnel_password', { tunnelId, value }),
   deleteTunnelPassword: (tunnelId: string) => invokeCommand<void>('delete_tunnel_password', { tunnelId }),
   hasTunnelPassword: (tunnelId: string) => invokeCommand<boolean>('has_tunnel_password', { tunnelId }),
+  saveKeyPassphrase: (tunnelId: string, value: string) =>
+    invokeCommand<void>('save_tunnel_password', { tunnelId, value, passphrase: true }),
+  clearKeyPassphrase: (tunnelId: string) => invokeCommand<void>('delete_tunnel_password', { tunnelId, passphrase: true }),
+  hasKeyPassphrase: (tunnelId: string) => invokeCommand<boolean>('has_tunnel_password', { tunnelId, passphrase: true }),
+  reviewHostKey: (tunnelId: string) => invokeCommand<string>('review_host_key', { tunnelId }),
+  liveServices: () => invokeCommand<ServiceStatus[]>('live_services'),
+  networkRestored: () => invokeCommand<void>('network_restored'),
   testSsh: (tunnelId: string) => invokeCommand<void>('test_ssh', { tunnelId }),
   checkLocalListener: (localIp: string, port: number) =>
     invokeCommand<LocalListenerCheck>('check_local_listener', { localIp, port }),

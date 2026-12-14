@@ -1,6 +1,6 @@
 [package]
 name = "tunneldesk"
-version = "0.1.23"
+version = "0.1.24"
 description = "A desktop SSH tunnel manager for development services"
 authors = ["TunnelDesk contributors"]
 license = "MIT"
@@ -20,10 +20,11 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 russh = { version = "0.60.3", default-features = false, features = ["flate2", "ring", "rsa"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 ssh-key = { package = "internal-russh-forked-ssh-key", version = "0.6.18" }
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = { version = "=2.4.0", default-features = false }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 thiserror = "2"
@@ -39,6 +40,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri = { version = "2", features = ["tray-icon"] }
 
 [dev-dependencies]
+futures-util = "0.3"
 tempfile = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
