@@ -335,8 +335,11 @@ pub async fn start(
         let task = tokio::spawn(async move {
             let service_name = service.name.clone();
             info!(
-                "listening for {} on {}:{}",
-                service.name, service.local_ip, service.port
+                "listening for {} on {} -> {}:{}",
+                service.name,
+                service.listener_address(),
+                service.domain,
+                service.port
             );
             loop {
                 tokio::select! {
@@ -530,7 +533,7 @@ pub(crate) fn service_socket_addr(service: &ServiceConfig) -> AppResult<SocketAd
             service.name, service.local_ip
         ))
     })?;
-    Ok(SocketAddr::new(local_ip, service.port))
+    Ok(SocketAddr::new(local_ip, service.listener_port()))
 }
 
 pub(crate) fn listener_bind_error(
@@ -545,15 +548,15 @@ pub(crate) fn listener_bind_error(
     let message = match error.kind() {
         ErrorKind::AddrInUse => format!(
             "{prefix}. Another process is already using that listener, or a wildcard listener is using TCP port {}.",
-            service.port
+            service.listener_port()
         ),
         ErrorKind::AddrNotAvailable => format!(
             "{prefix}. The local IP is not available on this machine. Use a loopback address such as 127.77.0.10."
         ),
-        ErrorKind::PermissionDenied if cfg!(target_os = "windows") || is_windows_socket_permission_error(&error) => format!("{prefix}. {}", listener_permission_hint(service.port)),
+        ErrorKind::PermissionDenied if cfg!(target_os = "windows") || is_windows_socket_permission_error(&error) => format!("{prefix}. {}", listener_permission_hint(service.listener_port())),
         ErrorKind::PermissionDenied => format!("{prefix}. Permission to bind this local TCP listener was denied. Check port permissions and security policy."),
         _ if is_windows_socket_permission_error(&error) => {
-            format!("{prefix}. {}", listener_permission_hint(service.port))
+            format!("{prefix}. {}", listener_permission_hint(service.listener_port()))
         }
         _ => prefix,
     };
@@ -763,12 +766,12 @@ mod tests {
             &mut self,
             _: russh::Channel<russh::server::Msg>,
             host: &str,
-            _: u32,
+            port: u32,
             _: &str,
             _: u32,
             _: &mut russh::server::Session,
         ) -> Result<bool, Self::Error> {
-            Ok(host != "denied.example")
+            Ok(host != "denied.example" && (host != "first.example" || port == 9200))
         }
         async fn data(
             &mut self,
@@ -848,8 +851,15 @@ mod tests {
             };
             (service, listener)
         }
-        let first = bind("first", "first.example").await;
-        let first_port = first.0.port;
+        let (mut first, listener) = bind("first", "first.example").await;
+        let first_port = first.port;
+        first.local_port = Some(first_port);
+        first.port = 9200;
+        assert_eq!(
+            service_socket_addr(&first).unwrap(),
+            listener.local_addr().unwrap()
+        );
+        let first = (first, listener);
         let (mut runtime, issues) = start(tunnel.clone(), vec![first], Some("test".into()), None)
             .await
             .unwrap();
@@ -910,6 +920,7 @@ mod tests {
             domain: String::from("mysql.example.internal"),
             remark: String::new(),
             port: 3306,
+            local_port: None,
             local_ip: String::from("127.77.0.10"),
             tunnel_id: String::from("default"),
             sort_order: 10,
@@ -919,9 +930,26 @@ mod tests {
 
     #[test]
     fn service_socket_addr_uses_configured_local_listener() {
-        let addr = service_socket_addr(&service()).expect("service address should parse");
-
-        assert_eq!(addr.to_string(), "127.77.0.10:3306");
+        let mut config = service();
+        let legacy = serde_json::to_value(&config).unwrap();
+        assert!(legacy.get("localPort").is_none());
+        config = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            service_socket_addr(&config).unwrap().to_string(),
+            "127.77.0.10:3306"
+        );
+        config.local_port = Some(13306);
+        assert_eq!(
+            service_socket_addr(&config).unwrap().to_string(),
+            "127.77.0.10:13306"
+        );
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["localPort"], 13306);
+        config = serde_json::from_value(saved).unwrap();
+        config.port = 5432;
+        assert_eq!(config.listener_port(), 13306);
+        config.local_port = None;
+        assert_eq!(config.listener_port(), 5432);
     }
 
     #[test]

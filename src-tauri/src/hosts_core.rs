@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::path::Path;
@@ -104,8 +105,12 @@ pub fn validate_entries(entries: &[HostsEntry]) -> Result<(), String> {
 pub fn render_block(entries: &[HostsEntry]) -> String {
     let mut lines = Vec::new();
     lines.push(String::from(BEGIN_MARKER));
+    let mut seen = HashSet::new();
     for entry in entries {
-        lines.push(format!("{} {}", entry.local_ip, entry.domain));
+        // Multiple listeners for one hostname still require just one hosts entry.
+        if seen.insert((&entry.local_ip, entry.domain.to_ascii_lowercase())) {
+            lines.push(format!("{} {}", entry.local_ip, entry.domain));
+        }
     }
     lines.push(String::from(END_MARKER));
     lines.join("\n")
@@ -156,7 +161,7 @@ pub fn replace_block(content: &str, block: Option<&str>) -> String {
     next
 }
 
-fn validate_loopback_ipv4(value: &str) -> Result<(), String> {
+pub(crate) fn validate_loopback_ipv4(value: &str) -> Result<(), String> {
     if value.trim() != value {
         return Err(String::from(
             "hosts local IP must not contain surrounding whitespace",
@@ -256,6 +261,24 @@ mod tests {
             domain: String::from(domain),
             local_ip: String::from(local_ip),
         }
+    }
+
+    #[test]
+    fn shared_domains_render_once_without_removing_other_aliases() {
+        let block = render_block(&[
+            entry("es.internal", "127.77.0.10"),
+            entry("ES.internal", "127.77.0.10"),
+            entry("db.internal", "127.77.0.10"),
+        ]);
+        assert_eq!(
+            block.lines().collect::<Vec<_>>(),
+            [
+                BEGIN_MARKER,
+                "127.77.0.10 es.internal",
+                "127.77.0.10 db.internal",
+                END_MARKER
+            ]
+        );
     }
 
     #[test]

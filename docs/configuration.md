@@ -69,6 +69,8 @@ The platform keyring protects stored values with the current user account bounda
 
 ## Logs
 
+The log viewer requests up to 800 recent lines and skips unchanged snapshots. Each refresh reads backwards through at most eight recent files, with a total read limit of 4 MiB. For lines larger than 64 KiB the viewer marks the line and shows the tail. These limits only apply to the viewer.
+
 TunnelDesk writes daily rolling logs under the per-user `logs` directory. The default filter is `info`, so `info`, `warn`, and `error` events are recorded. To capture more detail while troubleshooting, start the app with a `RUST_LOG` override, for example:
 
 ```powershell
@@ -103,6 +105,7 @@ Saved in `profiles.json` inside the data directory:
           "group": "Database",
           "domain": "mysql.example.internal",
           "port": 3306,
+          "localPort": 13306,
           "localIp": "127.77.0.10",
           "tunnelId": "default",
           "sortOrder": 10,
@@ -120,7 +123,11 @@ Each enabled service gets one hosts line:
 127.77.0.10 mysql.example.internal
 ```
 
-TunnelDesk then listens on `127.77.0.10:3306` and forwards traffic through the selected tunnel to `mysql.example.internal:3306`.
+Connect to `mysql.example.internal:13306`. TunnelDesk listens on `127.77.0.10:13306` and forwards traffic through the selected tunnel to `mysql.example.internal:3306`.
+
+The required `port` is the remote destination. The optional `localPort` sets the local TCP listener. Both accept integers from 1 through 65535. If `localPort` is absent or null, the listener follows `port`, including after edits. An explicit value stays fixed even when you change the remote port. Each local IP and listener port pair must be unique within a profile. Services sharing a domain must share its local IP. Domain comparison ignores letter case.
+
+The service editor can split a pasted `host:port` and suggest a free local port. The first candidate is the remote port plus 10000 when in range. The editor skips configured ports on the same local IP and tests each candidate by binding and releasing a loopback socket. This does not reserve the port. A duplicated service gets its own ID and a suggested local port before confirmation. The ID remains stable when you rename the service.
 
 ## Windows Listener Failures
 
@@ -133,4 +140,4 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 netstat -ano | findstr :3306
 ```
 
-Excluded port ranges are often created by Hyper-V, WSL, Docker, VPN software, Internet Connection Sharing, or endpoint security. Administrator privileges usually do not bypass those reservations; choose a service/application port outside the excluded range or adjust the component that reserved it.
+Excluded port ranges are often created by Hyper-V, WSL, Docker, VPN software, Internet Connection Sharing, or endpoint security. Administrator privileges usually do not bypass these reservations. Choose a free `localPort` outside the excluded range and use that port in your application.

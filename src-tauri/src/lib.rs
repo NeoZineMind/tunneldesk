@@ -6,6 +6,7 @@ mod health;
 mod hosts;
 pub mod hosts_core;
 mod listener_diagnostics;
+mod log_reader;
 mod model;
 #[cfg(target_os = "linux")]
 mod privileged_hosts;
@@ -112,6 +113,8 @@ pub fn run() {
             commands::test_ssh,
             commands::start_profile,
             commands::check_profile_start,
+            listener_diagnostics::check_local_listener,
+            listener_diagnostics::suggest_local_port,
             commands::retry_skipped_services,
             commands::stop_profile,
             commands::get_status,

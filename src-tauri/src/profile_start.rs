@@ -347,6 +347,7 @@ mod tests {
             domain: format!("{id}.example"),
             remark: String::new(),
             port: socket.local_addr().unwrap().port(),
+            local_port: None,
             local_ip: "127.0.0.1".into(),
             tunnel_id: tunnel.into(),
             sort_order: 0,
@@ -371,7 +372,7 @@ mod tests {
     async fn assert_released(services: &[ServiceConfig]) {
         for service in services {
             assert!(
-                TcpListener::bind((service.local_ip.as_str(), service.port))
+                TcpListener::bind((service.local_ip.as_str(), service.listener_port()))
                     .await
                     .is_ok(),
                 "listener {} leaked",

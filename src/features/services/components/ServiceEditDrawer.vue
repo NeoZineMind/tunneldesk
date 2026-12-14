@@ -36,7 +36,7 @@ const currentService = computed(() => {
 
 function resetForm() {
   const service = currentService.value
-  Object.assign(form, service ? { ...service } : defaultServiceDraft(store.currentTunnel.id, store.nextServiceLocalIp()))
+  Object.assign(form, service ? { localPort: null, ...service } : defaultServiceDraft(store.currentTunnel.id, store.nextServiceLocalIp()))
   baseline.value = JSON.stringify(form)
 }
 
@@ -45,6 +45,7 @@ watch(
   ([open]) => {
     if (open) resetForm()
   },
+  { immediate: true },
 )
 
 async function submit() {
@@ -63,7 +64,9 @@ async function submit() {
 <template>
   <a-drawer v-model:open="drawerOpen" :title="drawerTitle" width="460">
     <ServiceForm
+      v-if="open"
       ref="serviceFormRef"
+      :services="store.currentProfile.services"
       :model="form"
       :service-group-options="store.serviceGroupOptions"
       :tunnels="store.settings.tunnels"

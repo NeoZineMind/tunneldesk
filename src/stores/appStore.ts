@@ -7,7 +7,8 @@ import { DEFAULT_PROFILE_ID, DEFAULT_TUNNEL_ID, defaultProfiles, defaultSettings
 import { normalizeProfiles, normalizeSettings, normalizeStatus } from '@/shared/domain/normalize'
 import { validateProfileStart, type StartupValidationIssue } from '@/shared/domain/startupValidation'
 import { createTunnel, nextLocalIp, slugify, tunnelName as resolveTunnelName } from '@/shared/domain/tunnelFactory'
-import { findDuplicateListener } from '@/shared/domain/validators'
+import { domainConflict, findDuplicateListener, isLoopbackIp, isValidPort } from '@/shared/domain/validators'
+import { listenerAddress } from '@/shared/domain/serviceEndpoint'
 import type { AppSettings, AppStatus, ConfigBackupInfo, ProfilesFile, ProfilesImportApplyResult, ProfilesImportSession, ServiceConfig, ServiceProfile, TunnelConfig, TunnelMapping, StartMode, StartupIssue } from '@/shared/types'
 import { usePasswordStore } from './passwordStore'
 
@@ -838,15 +839,39 @@ export const useAppStore = defineStore('app', () => {
     settings.value.currentTunnelId = settings.value.tunnels[0]?.id || DEFAULT_TUNNEL_ID
   }
 
+  function validateServiceEndpoint(service: ServiceConfig): boolean {
+    if (!isLoopbackIp(service.localIp) || !isValidPort(service.port)) {
+      setMessage('error', '请检查本地 IPv4 回环地址和远端端口')
+      return false
+    }
+    const peer = domainConflict(currentProfile.value.services, service)
+    if (peer) {
+      setMessage('error', `同一域名必须使用相同的本地 IP，请与 ${peer.name} 共用 ${peer.localIp}`)
+      return false
+    }
+    if (service.localPort != null && !isValidPort(service.localPort)) {
+      setMessage('error', '本地端口必须是 1–65535 的整数')
+      return false
+    }
+    const duplicate = findDuplicateListener(currentProfile.value.services, service)
+    if (duplicate) {
+      setMessage('error', `监听地址 ${listenerAddress(service)} 已被 ${duplicate.name} 使用，请更换本地端口或本地 IP`)
+      return false
+    }
+    return true
+  }
+
   function addService(draft: ServiceConfig): boolean {
     if (!allowServiceEdit()) return false
     const group = normalizeServiceGroup(draft.group)
     const service: ServiceConfig = {
       ...draft,
-      id: draft.id || slugify(draft.name),
+      id: draft.id.trim() || `service-${crypto.randomUUID()}`,
+      name: draft.name.trim(),
       group,
       remark: draft.remark || '',
       port: Number(draft.port),
+      localPort: draft.localPort == null ? null : Number(draft.localPort),
       tunnelId: draft.tunnelId || currentTunnel.value.id,
       sortOrder: Number(draft.sortOrder) > 0 ? Number(draft.sortOrder) : nextServiceSortOrder(group),
       enabled: draft.enabled ?? true,
@@ -859,11 +884,7 @@ export const useAppStore = defineStore('app', () => {
       setMessage('error', `服务 ID 已存在：${service.id}`)
       return false
     }
-    const duplicate = findDuplicateListener(currentProfile.value.services, service)
-    if (duplicate) {
-      setMessage('error', `监听地址已被 ${duplicate.name} 使用`)
-      return false
-    }
+    if (!validateServiceEndpoint(service)) return false
     currentProfile.value.services.push(service)
     setMessage('info', '已添加服务，请保存后生效')
     return true
@@ -882,9 +903,11 @@ export const useAppStore = defineStore('app', () => {
       ...previous,
       ...draft,
       id: previous.id,
+      name: draft.name.trim(),
       group: normalizeServiceGroup(draft.group),
       remark: draft.remark || '',
       port: Number(draft.port),
+      localPort: draft.localPort == null ? null : Number(draft.localPort),
       tunnelId: draft.tunnelId || currentTunnel.value.id,
       sortOrder: Number(draft.sortOrder) > 0 ? Number(draft.sortOrder) : previous.sortOrder,
       enabled: draft.enabled ?? true,
@@ -893,11 +916,7 @@ export const useAppStore = defineStore('app', () => {
       setMessage('error', '请填写服务名、域名和本地 IP')
       return false
     }
-    const duplicate = findDuplicateListener(currentProfile.value.services, service)
-    if (duplicate) {
-      setMessage('error', `监听地址已被 ${duplicate.name} 使用`)
-      return false
-    }
+    if (!validateServiceEndpoint(service)) return false
     currentProfile.value.services[index] = service
     setMessage('info', '服务已更新，请保存后生效')
     return true

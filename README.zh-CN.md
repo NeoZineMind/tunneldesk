@@ -14,7 +14,14 @@ TunnelDesk 采用更窄、更可控的方式：
 2. 为应用正在使用的服务域名和端口创建 Profile。
 3. 每个服务选择自己要走的隧道。
 4. 启动 Profile 后，TunnelDesk 写入受控的 hosts 标记块，并启动所需的本地监听。
-5. 应用仍然连接原来的服务域名，不需要改应用配置。
+5. 应用仍然连接原来的服务域名。默认使用远端端口，指定本地端口后，应用改用该端口。
+
+例如，新增或编辑服务时，域名填 `es.internal`，远端端口填 `9200`，本地端口填 `19200`。保存配置并启动 Profile 后，应用连接 `es.internal:19200`，TunnelDesk 通过 SSH 访问 `es.internal:9200`。清空本地端口即可恢复跟随远端端口。
+
+- 在“域名”中粘贴 `es.internal:9200` 可以同时填写域名和远端端口，已填写的本地端口会保留。
+- 点击“本地端口”旁的“自动分配”会避开同一 IP 上已配置或当前被占用的端口。检查通过后会立即释放端口，启动时再检查一次。
+- 在服务行的“更多操作”中选择“复制为新服务”，确认副本的名称和端口后点击“添加到配置”，最后点击“保存配置”。新服务使用独立 ID，支持纯中文名称，改名不会影响 ID。
+- 同一 Profile 内，同一域名共用一个本地 IP，不同服务需要使用不同的本地监听地址。配置重复时需先修改。端口被其他进程临时占用时可以先保存，启动前需释放或更换端口。
 
 TunnelDesk 不启用 TUN 模式，也不会修改 Clash、Mihomo、系统代理、浏览器代理、WinHTTP 或 VPN 设置。
 
@@ -102,7 +109,7 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 netstat -ano | findstr :3306
 ```
 
-如果端口位于排除范围内，仅以管理员身份运行 TunnelDesk 通常也不能绕过。需要把服务/应用端口换到排除范围之外，或调整保留该端口范围的 Windows 组件或安全软件。
+如果端口位于排除范围内，仅以管理员身份运行 TunnelDesk 通常也不能绕过。可以把本地端口改到排除范围之外，并在应用中使用这个端口。远端服务无需改动。
 
 ## 配置文件
 
@@ -118,6 +125,8 @@ netstat -ano | findstr :3306
 - `profiles.json`：服务 Profile、服务分组和顺序、回环地址映射、服务选择的隧道 id 和启用状态。
 - `logs\`：应用滚动日志。
 - `backups\`：应用直接写 hosts 时创建的 hosts 备份，以及导入 Profile 前自动创建的本地 `profiles.json` 备份。Linux polkit helper 写 hosts 时，备份位于 `/var/lib/tunneldesk/backups`。
+
+日志页默认显示最近 800 行。文件没有变化时保留当前内容和滚动位置。每次从文件末尾最多读取 4 MiB，超长单行仅展示末尾 64 KiB，磁盘上的日志保持完整。
 
 日志默认使用 `info` 过滤级别，但仍会记录 `warn` 和 `error` 事件。需要更详细排查时，可以用 `RUST_LOG=tunneldesk=debug,info` 启动 TunnelDesk。
 

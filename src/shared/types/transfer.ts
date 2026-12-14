@@ -19,6 +19,7 @@ export interface ServiceOverwritePreview {
   oldGroup: string
   oldDomain: string
   oldPort: number
+  oldLocalPort: number
   oldLocalIp: string
   oldTunnelId: string
   oldSortOrder: number
@@ -26,6 +27,7 @@ export interface ServiceOverwritePreview {
   newGroup: string
   newDomain: string
   newPort: number
+  newLocalPort: number
   newLocalIp: string
   newTunnelId: string
   newSortOrder: number

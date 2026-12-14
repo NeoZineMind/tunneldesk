@@ -34,6 +34,7 @@ const logListRef = ref<HTMLElement | null>(null)
 
 let refreshTimer: ReturnType<typeof window.setInterval> | undefined
 let refreshRequestId = 0
+let logRevision: string | undefined
 
 const levelOptions: { value: LogLevelFilter; label: string }[] = [
   { value: 'ALL', label: 'ALL' },
@@ -74,10 +75,12 @@ async function refreshLogs(scrollToEnd = true) {
   const requestId = ++refreshRequestId
   loadingLogs.value = true
   try {
-    const nextEntries = await api.readLogs(800)
+    const snapshot = await api.readLogs(800, logRevision)
     if (requestId !== refreshRequestId) return
-    entries.value = nextEntries
     errorMessage.value = ''
+    if (!snapshot) return
+    logRevision = snapshot.revision
+    entries.value = snapshot.entries
     if (scrollToEnd) {
       await scrollToLiveEdge()
     }
@@ -179,7 +182,7 @@ watch([levelFilter, searchText, caseSensitive, wholeWord, regexMode, sortDirecti
 onMounted(() => {
   void refreshLogs()
   refreshTimer = window.setInterval(() => {
-    if (!paused.value) {
+    if (!paused.value && !document.hidden) {
       void refreshLogs()
     }
   }, 1500)

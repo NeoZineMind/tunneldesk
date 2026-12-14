@@ -17,7 +17,7 @@ pub fn service_status(service: &ServiceConfig) -> ServiceStatus {
         };
     }
 
-    let addr = format!("{}:{}", service.local_ip, service.port);
+    let addr = service.listener_address();
     let socket_addr = match addr
         .to_socket_addrs()
         .ok()

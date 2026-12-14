@@ -22,12 +22,20 @@ import ServiceCreateDrawer from './components/ServiceCreateDrawer.vue'
 import ServiceEditDrawer from './components/ServiceEditDrawer.vue'
 import ServicesTable from './components/ServicesTable.vue'
 import { normalizeRouteAction, omitRouteAction } from '@/shared/domain/routeAction'
+import { connectionAddress, listenerAddress } from '@/shared/domain/serviceEndpoint'
 import { displayServiceStatus } from '@/shared/domain/serviceStatus'
 
 const store = useAppStore()
 const route = useRoute()
 const router = useRouter()
 const createOpen = ref(false)
+const copyFromId = ref<string | null>(null)
+
+function openCreateService(sourceId: string | null = null) {
+  if (!store.canEditServices) return
+  copyFromId.value = sourceId
+  createOpen.value = true
+}
 const editOpen = ref(false)
 const serviceDrawerMode = ref<'view' | 'edit'>('edit')
 const editingServiceId = ref<string | null>(null)
@@ -63,7 +71,7 @@ const filteredServices = computed(() => {
       (statusFilter.value === 'abnormal' && store.status.running && service.enabled && (status.state === 'error' || status.state === 'stopped'))
     const searchMatches =
       !keyword ||
-      `${service.name} ${service.domain} ${service.localIp} ${service.remark}`.toLocaleLowerCase().includes(keyword)
+      `${service.name} ${connectionAddress(service)} ${listenerAddress(service)} ${service.domain}:${service.port} ${service.remark}`.toLocaleLowerCase().includes(keyword)
     return groupMatches && statusMatches && searchMatches
   })
 })
@@ -77,7 +85,7 @@ async function consumeRouteAction() {
   if (route.query.action !== undefined) {
     await router.replace({ query: omitRouteAction(route.query) })
   }
-  if (action === 'create' && store.canEditServices) createOpen.value = true
+  if (action === 'create') openCreateService()
   if (action === 'import') {
     await openImportPreview()
   }
@@ -246,7 +254,7 @@ async function applyProfilesImport() {
           </template>
         </a-dropdown>
       </div>
-      <a-button :disabled="!store.canEditServices" @click="createOpen = true">
+      <a-button :disabled="!store.canEditServices" @click="openCreateService()">
         <template #icon><PlusOutlined /></template>
         添加服务
       </a-button>
@@ -263,7 +271,7 @@ async function applyProfilesImport() {
     </template>
     <div v-if="store.currentProfile.services.length" class="grid gap-4">
       <div class="flex flex-wrap items-center gap-2 rounded-lg bg-[var(--panel-subtle)] p-3">
-        <a-input v-model:value="searchText" allow-clear class="flex-1" style="min-width: 220px" placeholder="搜索名称、域名、IP 或备注">
+        <a-input v-model:value="searchText" allow-clear class="flex-1" style="min-width: 220px" placeholder="搜索名称、域名、IP、端口或备注">
           <template #prefix><SearchOutlined /></template>
         </a-input>
         <a-select v-model:value="groupFilter" class="w-[150px]" :options="groupOptions" />
@@ -281,12 +289,13 @@ async function applyProfilesImport() {
         :filter-active="Boolean(searchText.trim()) || groupFilter !== 'all' || statusFilter !== 'all'"
         @view="openViewService"
         @edit="openEditService"
+        @duplicate="openCreateService"
       />
       <EmptyState v-else description="没有符合当前筛选条件的服务" />
     </div>
     <EmptyState v-else description="暂无服务配置">
       <template #actions>
-        <a-button type="primary" :disabled="!store.canEditServices" @click="createOpen = true">
+        <a-button type="primary" :disabled="!store.canEditServices" @click="openCreateService()">
           <template #icon><PlusOutlined /></template>
           添加服务
         </a-button>
@@ -298,7 +307,7 @@ async function applyProfilesImport() {
     </EmptyState>
   </a-card>
 
-  <ServiceCreateDrawer v-model:open="createOpen" />
+  <ServiceCreateDrawer v-model:open="createOpen" :copy-from-id="copyFromId" />
   <ServiceEditDrawer v-model:open="editOpen" :service-id="editingServiceId" :mode="serviceDrawerMode" />
   <ConfigBackupsModal v-model:open="backupsOpen" />
   <a-modal v-model:open="reloadOpen" title="重新加载配置" ok-text="继续" cancel-text="取消" @ok="reloadConfig">

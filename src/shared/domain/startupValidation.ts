@@ -1,4 +1,5 @@
 import type { AppSettings, AppStatus, ServiceProfile } from '@/shared/types'
+import { listenerAddress } from './serviceEndpoint'
 import { findDuplicateListener, isLoopbackIp, isValidDomain, isValidPort } from './validators'
 
 export interface StartupValidationIssue {
@@ -36,6 +37,9 @@ export function validateProfileStart(
     if (!isValidPort(Number(service.port))) {
       issues.push({ id: `${service.id}:port`, message: `${label} 的端口必须在 1-65535 之间` })
     }
+    if (service.localPort != null && !isValidPort(service.localPort)) {
+      issues.push({ id: `${service.id}:localPort`, message: `${label} 的本地端口必须是 1–65535 的整数` })
+    }
     if (!tunnelsById.has(service.tunnelId)) {
       issues.push({ id: `${service.id}:tunnel`, message: `${label} 引用了不存在的隧道：${service.tunnelId || '未选择'}` })
     }
@@ -44,7 +48,7 @@ export function validateProfileStart(
     if (duplicate) {
       issues.push({
         id: `${service.id}:duplicate-listener`,
-        message: `${label} 的监听地址 ${service.localIp}:${service.port} 已被 ${duplicate.name || duplicate.id} 使用`,
+        message: `${label} 的监听地址 ${listenerAddress(service)} 已被 ${duplicate.name || duplicate.id} 使用`,
       })
     }
   }

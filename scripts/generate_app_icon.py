@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from argparse import ArgumentParser
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -58,13 +59,18 @@ def draw_app_mark(draw: ImageDraw.ImageDraw) -> None:
 
 
 def draw_tray_mark(draw: ImageDraw.ImageDraw) -> None:
-    rounded(draw, (78, 92, 178, 116), 8, WHITE)
-    rounded(draw, (116, 112, 140, 190), 8, WHITE)
-    rounded(draw, (82, 168, 174, 188), 8, WHITE)
-    circle(draw, (78, 178), 12, WHITE)
-    circle(draw, (178, 178), 12, WHITE)
-    curve = [(126, 169), (136, 163), (139, 146), (148, 141), (159, 151), (170, 164)]
-    draw.line([(x * SCALE, y * SCALE) for x, y in curve], fill=SKY, width=8 * SCALE, joint="curve")
+    # The 256-unit canvas uses 16 units per pixel at Windows' smallest tray size.
+    # Leave one pixel between the T and the route so they stay distinct at 16px.
+    rounded(draw, (42, 44, 214, 82), 14, WHITE)
+    rounded(draw, (107, 62, 149, 157), 11, WHITE)
+
+    route = (106, 246, 255, 255)
+    rounded(draw, (56, 178, 208, 202), 12, route)
+    circle(draw, (55, 190), 23, route)
+    for y in (160, 220):
+        draw.line(box((177, y, 208, 190)), fill=route, width=24 * SCALE)
+        circle(draw, (177, y), 12, route)
+    circle(draw, (208, 190), 12, route)
 
 
 def build_app_icon(size: int = APP_SIZE) -> Image.Image:
@@ -76,9 +82,11 @@ def build_app_icon(size: int = APP_SIZE) -> Image.Image:
 
 def build_tray_icon(size: int = TRAY_SIZE) -> Image.Image:
     canvas = TRAY_SIZE * SCALE
-    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    rounded(draw, (34, 30, 222, 218), 46, NAVY)
+    gradient = Image.linear_gradient("L").resize((canvas, canvas))
+    image = Image.composite(Image.new("RGBA", gradient.size, NAVY), Image.new("RGBA", gradient.size, BLUE), gradient)
+    mask = Image.new("L", gradient.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, canvas - 1, canvas - 1), radius=62 * SCALE, fill=255)
+    image.putalpha(mask)
     draw_tray_mark(ImageDraw.Draw(image))
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -100,12 +108,8 @@ def save_windows_store_logos(app: Image.Image) -> None:
         app.resize((size, size), Image.Resampling.LANCZOS).save(OUT / name)
 
 
-def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-
+def save_app_icons() -> None:
     app = build_app_icon()
-    tray = build_tray_icon()
-
     app.save(OUT / "icon-source.png")
     app.save(OUT / "icon.png")
     app.resize((32, 32), Image.Resampling.LANCZOS).save(OUT / "32x32.png")
@@ -119,12 +123,24 @@ def main() -> None:
     app.save(OUT / "icon.icns")
     save_windows_store_logos(app)
 
+
+def save_tray_icons() -> None:
+    tray = build_tray_icon()
     tray.save(OUT / "tray-icon.png")
     tray.save(
         OUT / "tray-icon.ico",
         sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
 
+
+def main() -> None:
+    parser = ArgumentParser(description="Generate TunnelDesk desktop icons")
+    parser.add_argument("--tray-only", action="store_true", help="Only regenerate the tray PNG and ICO")
+    args = parser.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    if not args.tray_only:
+        save_app_icons()
+    save_tray_icons()
     print(OUT)
 
 
