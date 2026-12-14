@@ -54,7 +54,10 @@ The Rust backend rejects invalid configuration at command boundaries:
 - service listener pairs must not duplicate within a profile.
 - profile and service ids must be unique.
 
-## Known MVP Limits
+## SSH trust and runtime health
 
-- Password authentication is implemented first. Private key and ssh-agent modes are visible in the UI as planned extension points.
-- SSH host keys are currently accepted by policy. A production release should store fingerprints and warn on changes.
+A discovery handshake stops at the server key. After independent confirmation in a native dialog, the backend records the SHA256 fingerprint in `known_hosts.json`, outside settings backups and Profile exports. The login handshake and all reconnects compare the key again. Only a manual review with the profile stopped can replace a changed pin.
+
+The Rust client supports passwords, local private keys with an optional passphrase, and the system OpenSSH Agent. Credentials remain scoped to the tunnel. Agent signing uses the OpenSSH named pipe on Windows and `SSH_AUTH_SOCK` on Unix.
+
+The runtime samples active local connections and byte counts. A bounded background worker checks running listeners and opens direct TCP channels through the shared SSH session. The same checks run on demand. A probe does not send application payloads. A closed SSH session can be re-established after a network change or wake. A rejected remote connection leaves the shared SSH session available to other services.

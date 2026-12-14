@@ -35,6 +35,8 @@ Saved in `settings.json` inside that data directory:
   ],
   "behavior": {
     "startMode": "strict",
+    "healthInterval": 60,
+    "healthNotifications": true,
     "startMinimized": false,
     "autoStartProfile": false,
     "launchAtLogin": false,
@@ -53,6 +55,12 @@ Manual startup lists listener conflicts with addresses and available process nam
 
 Overview and Diagnostics retain the startup report, including when all services fail. Retry skipped services reuses active SSH sessions and preserves existing listeners. If Profile or involved tunnel configuration changes, stop and start again instead. Auto-start uses the saved strategy and makes its report available when the main window is opened.
 
+`healthInterval` is the time between checks in seconds. Zero disables background checks, including network and wake triggers. Positive values are clamped to 15–3600 seconds. `healthNotifications` enables one desktop alert at three consecutive failures until recovery.
+
+For each SSH host and port, manually verify its SHA256 fingerprint before unattended startup. Pins are saved separately in `known_hosts.json` and kept across settings restores. Check a changed fingerprint independently before using the review button with the profile stopped.
+
+`authMethod` accepts `password`, `privateKey` (set `identityFile` to a local file), or `agent` (load the key in OpenSSH Agent). The backend stores private key passphrases separately as `TunnelDesk:tunnel:{tunnelId}:key-passphrase`.
+
 ## Password Storage
 
 SSH passwords are stored in the platform keyring through the Rust backend. This follows the same broad pattern used by desktop SSH managers such as Xshell and SecureCRT: session metadata is stored separately from secret values, and the UI never reads saved passwords back.
@@ -63,7 +71,7 @@ TunnelDesk derives password keys itself using:
 TunnelDesk:tunnel:{tunnelId}:password
 ```
 
-The frontend only sends `tunnelId` plus a new password value to `save_tunnel_password`. It cannot choose arbitrary credential keys, cannot export saved password values, and cannot request a saved password value. Settings exports contain only tunnel metadata and the credential reference.
+The frontend sends `tunnelId`, a new value and an optional passphrase flag to `save_tunnel_password`. It cannot choose arbitrary credential keys, cannot export saved password values, and cannot request a saved password value. Settings exports contain only tunnel metadata and the credential reference.
 
 The platform keyring protects stored values with the current user account boundary. This is not a replacement for securing the OS account, disk, backups, and malware boundary.
 

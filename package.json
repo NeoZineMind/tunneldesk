@@ -1,6 +1,6 @@
 {
   "name": "tunneldesk",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "private": true,
   "packageManager": "pnpm@11.7.0",
   "type": "module",
