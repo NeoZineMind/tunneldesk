@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.23 - 2026-12-14
+
+- Added optional local port mappings with automatic port selection and connection previews. Existing services continue to use their remote port by default.
+- Added service duplication and support for pasting a hostname and port into the domain field. Generated service IDs now work with Chinese names and stay stable across renames.
+- Added listener availability checks and hints about conflicting processes. Services sharing a hostname reuse the same loopback IP and hosts entry.
+- Reduced log viewer I/O by reading recent lines from the end of the file and skipping unchanged snapshots.
+- Updated the system tray icon with a larger T and a high-contrast forwarding arrow for small displays.
+
 ## v0.1.22 - 2026-10-12
 
 - Made Windows release executables request administrator privileges through the system UAC dialog before starting.
