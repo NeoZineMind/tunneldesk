@@ -81,6 +81,7 @@ export function defaultServiceDraft(tunnelId = DEFAULT_TUNNEL_ID, localIp = '127
     domain: '',
     remark: '',
     port: 3306,
+    localPort: null,
     localIp,
     tunnelId,
     sortOrder: 0,

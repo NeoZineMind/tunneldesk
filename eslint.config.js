@@ -38,6 +38,7 @@ export default [
         document: 'readonly',
         window: 'readonly',
         HTMLElement: 'readonly',
+        ClipboardEvent: 'readonly',
       },
     },
   },

@@ -173,12 +173,24 @@ pub struct ServiceConfig {
     #[serde(default)]
     pub remark: String,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
     pub local_ip: String,
     #[serde(default = "default_tunnel_id")]
     pub tunnel_id: String,
     #[serde(default)]
     pub sort_order: u32,
     pub enabled: bool,
+}
+
+impl ServiceConfig {
+    pub fn listener_port(&self) -> u16 {
+        self.local_port.unwrap_or(self.port)
+    }
+
+    pub fn listener_address(&self) -> String {
+        format!("{}:{}", self.local_ip, self.listener_port())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,7 +299,7 @@ impl StartupIssue {
             service_id: service.id.clone(),
             service_name: service.name.clone(),
             domain: service.domain.clone(),
-            address: format!("{}:{}", service.local_ip, service.port),
+            address: service.listener_address(),
             kind,
             os_error: None,
             message,

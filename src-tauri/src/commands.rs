@@ -1,8 +1,6 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::SystemTime;
 
 use tauri::State;
 
@@ -64,7 +62,8 @@ pub fn load_profiles() -> CommandResult<ProfilesFile> {
 
 #[tauri::command]
 pub fn save_profiles(profiles: ProfilesFile) -> CommandResult<ProfilesFile> {
-    validation::validate_profiles(&profiles).map_err(to_command_error)?;
+    let previous = config::load_profiles().ok();
+    validation::validate_profile_changes(&profiles, previous.as_ref()).map_err(to_command_error)?;
     let settings = config::load_settings().unwrap_or_default();
     validation::validate_tunnel_references(&settings, &profiles).map_err(to_command_error)?;
     config::create_config_backup().map_err(to_command_error)?;
@@ -566,60 +565,18 @@ pub async fn repair_hosts(state: State<'_, AppState>) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub fn read_logs(max_lines: Option<usize>) -> CommandResult<Vec<LogEntry>> {
-    let max_lines = max_lines.unwrap_or(600).clamp(1, 2_000);
+pub async fn read_logs(
+    max_lines: Option<usize>,
+    revision: Option<String>,
+) -> CommandResult<Option<crate::log_reader::LogSnapshot>> {
+    let limit = max_lines.unwrap_or(600).clamp(1, 2_000);
     let logs_dir = config::logs_dir().map_err(to_command_error)?;
-    let mut files = fs::read_dir(logs_dir)
-        .map_err(|error| error.to_string())?
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let metadata = entry.metadata().ok()?;
-            if !metadata.is_file() {
-                return None;
-            }
-
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            if !file_name.starts_with("tunneldesk.log") {
-                return None;
-            }
-
-            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((modified, entry.path(), file_name))
-        })
-        .collect::<Vec<_>>();
-
-    files.sort_by_key(|(modified, _, file_name)| {
-        (
-            modified
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default(),
-            file_name.clone(),
-        )
-    });
-
-    let mut entries = VecDeque::with_capacity(max_lines);
-    let recent_file_start = files.len().saturating_sub(8);
-
-    for (_, path, file_name) in files.into_iter().skip(recent_file_start) {
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
-
-        for (line_index, raw_line) in content.lines().enumerate() {
-            let raw = strip_ansi_codes(raw_line).trim_end().to_string();
-            if raw.trim().is_empty() {
-                continue;
-            }
-
-            let id = format!("{file_name}:{}", line_index + 1);
-            entries.push_back(parse_log_entry(id, raw));
-            if entries.len() > max_lines {
-                entries.pop_front();
-            }
-        }
-    }
-
-    Ok(entries.into_iter().collect())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::log_reader::snapshot(&logs_dir, limit, revision.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -643,7 +600,7 @@ pub fn open_log_dir() -> CommandResult<()> {
     Ok(())
 }
 
-fn strip_ansi_codes(value: &str) -> String {
+pub(crate) fn strip_ansi_codes(value: &str) -> String {
     let mut cleaned = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
 
@@ -669,7 +626,7 @@ fn strip_ansi_codes(value: &str) -> String {
     cleaned
 }
 
-fn parse_log_entry(id: String, raw: String) -> LogEntry {
+pub(crate) fn parse_log_entry(id: String, raw: String) -> LogEntry {
     let tokens = raw.split_whitespace().collect::<Vec<_>>();
     let level_position = tokens
         .iter()
@@ -773,6 +730,7 @@ mod tests {
             domain: format!("{id}.example.internal"),
             remark: String::new(),
             port: 3306,
+            local_port: None,
             local_ip: String::from("127.77.0.10"),
             tunnel_id: String::from("default"),
             sort_order: 10,

@@ -49,6 +49,89 @@ pub(crate) async fn bind_listener(address: SocketAddr) -> std::io::Result<TcpLis
     }
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct ListenerCheck {
+    available: bool,
+    message: String,
+    owners: Vec<ListenerOwner>,
+}
+
+fn local_address(ip: &str, port: u16) -> Result<SocketAddr, String> {
+    crate::hosts_core::validate_loopback_ipv4(ip)?;
+    Ok(SocketAddr::new(
+        ip.parse().map_err(|_| "无效的本地 IP")?,
+        port,
+    ))
+}
+
+// Probe the same exclusive listener used by startup, then release it immediately.
+#[tauri::command]
+pub async fn check_local_listener(local_ip: String, port: u16) -> Result<ListenerCheck, String> {
+    if port == 0 {
+        return Err("本地端口必须是 1–65535 的整数".into());
+    }
+    let address = local_address(&local_ip, port)?;
+    match bind_listener(address).await {
+        Ok(listener) => {
+            drop(listener);
+            Ok(ListenerCheck {
+                available: true,
+                message: format!("{address} 当前可用"),
+                owners: vec![],
+            })
+        }
+        Err(error) => {
+            let owners = filter_owners(listener_owners(Some(port)).await, address);
+            let message = if !owners.is_empty() || error.kind() == std::io::ErrorKind::AddrInUse {
+                format!("{address} 已被占用")
+            } else if error.kind() == std::io::ErrorKind::PermissionDenied {
+                format!("{address} 无法监听，端口可能被系统保留或权限不足")
+            } else {
+                format!("{address} 无法监听（{error}）")
+            };
+            Ok(ListenerCheck {
+                available: false,
+                owners,
+                message,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn suggest_local_port(
+    local_ip: String,
+    remote_port: u16,
+    excluded_ports: Vec<u16>,
+) -> Result<u16, String> {
+    if remote_port == 0 {
+        return Err("远端端口必须是 1–65535 的整数".into());
+    }
+    let mut address = local_address(&local_ip, 0)?;
+    let excluded: HashSet<_> = excluded_ports.into_iter().collect();
+    // Prefer memorable ports such as 19200 for 9200. Fall back to an OS-selected port.
+    let preferred = remote_port.checked_add(10000).unwrap_or(10000);
+    for port in (preferred..=preferred.saturating_add(31)).chain(std::iter::repeat_n(0, 16)) {
+        if port != 0 && excluded.contains(&port) {
+            continue;
+        }
+        address.set_port(port);
+        match bind_listener(address).await {
+            Ok(listener) => {
+                let actual = listener.local_addr().map_err(|e| e.to_string())?.port();
+                if !excluded.contains(&actual) {
+                    return Ok(actual);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                return Err(format!("本机无法使用地址 {local_ip}"));
+            }
+            Err(_) => continue,
+        }
+    }
+    Err("未找到可用端口，请手动指定本地端口或检查本地 IP".into())
+}
+
 pub fn exclude_failed_domains(services: &[ServiceConfig], issues: &mut Vec<StartupIssue>) {
     let domains = issues
         .iter()
@@ -119,7 +202,7 @@ pub async fn prepare_listeners(services: &[ServiceConfig]) -> (BoundListeners, V
     // Take one bounded snapshot for the whole startup attempt, rather than spawning a
     // diagnostic command for every unavailable port.
     if issues.iter().any(|issue| issue.os_error.is_some()) {
-        let owners = listener_owners().await;
+        let owners = listener_owners(None).await;
         for issue in &mut issues {
             if let Ok(address) = issue.address.parse() {
                 issue.owners = filter_owners(owners.clone(), address);
@@ -161,13 +244,28 @@ async fn command_output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-async fn listener_owners() -> Vec<ListenerOwner> {
+async fn listener_owners(port: Option<u16>) -> Vec<ListenerOwner> {
     #[cfg(target_os = "windows")]
     {
-        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; @(Get-NetTCPConnection -State Listen | ForEach-Object { $p=Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; [pscustomobject]@{pid=[uint32]$_.OwningProcess;processName=$p.ProcessName;address=($_.LocalAddress+':'+$_.LocalPort)} }) | ConvertTo-Json -Compress";
+        let filter = port.map(|p| format!(" -LocalPort {p}")).unwrap_or_default();
+        let script = format!(
+            r#"
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $ErrorActionPreference = 'Stop'
+            $owners = @(Get-NetTCPConnection -State Listen{filter} | ForEach-Object {{
+                $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+                [pscustomobject]@{{
+                    pid = [uint32]$_.OwningProcess
+                    processName = $p.ProcessName
+                    address = ($_.LocalAddress + ':' + $_.LocalPort)
+                }}
+            }})
+            ConvertTo-Json -InputObject $owners -Compress
+        "#
+        );
         command_output(
             "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-Command", script],
+            &["-NoProfile", "-NonInteractive", "-Command", &script],
         )
         .await
         .and_then(|output| {
@@ -177,6 +275,7 @@ async fn listener_owners() -> Vec<ListenerOwner> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = port;
         #[cfg(target_os = "linux")]
         if let Some(output) = command_output("ss", &["-H", "-ltnp"]).await {
             let owners = parse_ss(&output);
@@ -265,6 +364,45 @@ fn parse_lsof(output: &str) -> Vec<ListenerOwner> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn editor_probes_are_loopback_only_and_release_their_sockets() {
+        for ip in ["::1", "0.0.0.0", "192.0.2.1", "example.invalid"] {
+            assert!(check_local_listener(ip.into(), 9200).await.is_err());
+            assert!(suggest_local_port(ip.into(), 9200, vec![]).await.is_err());
+        }
+        let ip = "127.0.0.1".to_owned();
+        assert!(check_local_listener(ip.clone(), 0).await.is_err());
+        assert!(suggest_local_port(ip.clone(), 0, vec![]).await.is_err());
+        let first = suggest_local_port(ip.clone(), 9200, vec![19200])
+            .await
+            .unwrap();
+        assert_ne!(first, 19200);
+        let bound = bind_listener(local_address(&ip, first).unwrap())
+            .await
+            .unwrap();
+        let other = suggest_local_port(ip.clone(), 9200, vec![19200])
+            .await
+            .unwrap();
+        assert_ne!(first, other);
+        assert_ne!(other, 19200);
+        assert!(
+            !check_local_listener(ip.clone(), first)
+                .await
+                .unwrap()
+                .available
+        );
+        drop(bound);
+        assert!(
+            check_local_listener(ip.clone(), first)
+                .await
+                .unwrap()
+                .available
+        );
+        assert!(bind_listener(local_address(&ip, first).unwrap())
+            .await
+            .is_ok());
+    }
+
     fn service(id: &str, domain: &str, port: u16) -> ServiceConfig {
         ServiceConfig {
             id: id.into(),
@@ -273,10 +411,41 @@ mod tests {
             domain: domain.into(),
             remark: String::new(),
             port,
+            local_port: None,
             local_ip: "127.0.0.1".into(),
             tunnel_id: "default".into(),
             sort_order: 0,
             enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn original_and_copy_listen_on_separate_ports_for_the_same_destination() {
+        let original = bind_listener("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let remote = original.local_addr().unwrap().port();
+        let suggested = suggest_local_port("127.0.0.1".into(), remote, vec![remote])
+            .await
+            .unwrap();
+        let services = [
+            service("first", "es.internal", remote),
+            ServiceConfig {
+                local_port: Some(suggested),
+                ..service("copy", "ES.internal", remote)
+            },
+        ];
+        drop(original);
+        let (listeners, issues) = prepare_listeners(&services).await;
+        assert!(issues.is_empty());
+        assert_eq!(listeners.len(), 2);
+        assert_ne!(remote, suggested);
+        for ((config, socket), local) in listeners.iter().zip([remote, suggested]) {
+            assert_eq!(config.port, remote);
+            assert_eq!(socket.local_addr().unwrap().port(), local);
+            let (client, server) = tokio::join!(
+                tokio::net::TcpStream::connect(("127.0.0.1", local)),
+                socket.accept()
+            );
+            assert_eq!(client.unwrap().local_addr().unwrap(), server.unwrap().1);
         }
     }
 
@@ -309,15 +478,15 @@ mod tests {
     #[tokio::test]
     async fn wildcard_listener_conflicts_with_loopback_and_recheck_succeeds_after_release() {
         let occupied = bind_listener("0.0.0.0:0".parse().unwrap()).await.unwrap();
-        let services = vec![service(
-            "wildcard",
-            "db.example",
-            occupied.local_addr().unwrap().port(),
-        )];
+        let local_port = occupied.local_addr().unwrap().port();
+        let services = vec![ServiceConfig {
+            local_port: Some(local_port),
+            ..service("wildcard", "db.example", 9200)
+        }];
         let (listeners, issues) = prepare_listeners(&services).await;
         assert!(listeners.is_empty());
         assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].address, format!("127.0.0.1:{}", services[0].port));
+        assert_eq!(issues[0].address, format!("127.0.0.1:{local_port}"));
         drop(occupied);
         let (listeners, issues) = prepare_listeners(&services).await;
         assert!(issues.is_empty());

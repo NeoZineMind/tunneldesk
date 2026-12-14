@@ -30,11 +30,13 @@ export function createTunnel(tunnels: TunnelConfig[]): TunnelConfig {
 
 export function nextLocalIp(services: Pick<ServiceConfig, 'localIp'>[]): string {
   const used = new Set(services.map((service) => service.localIp))
-  for (let index = 10; index < 250; index += 1) {
-    const candidate = `127.77.0.${index}`
-    if (!used.has(candidate)) return candidate
+  for (let subnet = 0; subnet < 256; subnet += 1) {
+    for (let host = 10; host < 250; host += 1) {
+      const candidate = `127.77.${subnet}.${host}`
+      if (!used.has(candidate)) return candidate
+    }
   }
-  return '127.77.1.10'
+  return ''
 }
 
 export function tunnelName(tunnels: Pick<TunnelConfig, 'id' | 'name'>[], tunnelId: string): string {

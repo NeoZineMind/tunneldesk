@@ -15,6 +15,17 @@ import type {
   StartupIssue,
 } from '@/shared/types'
 
+export interface LocalListenerCheck {
+  available: boolean
+  message: string
+  owners: StartupIssue['owners']
+}
+
+export interface LogSnapshot {
+  revision: string
+  entries: AppLogEntry[]
+}
+
 type InvokeArgs = Record<string, unknown>
 
 function hasTauriInvoke() {
@@ -68,7 +79,10 @@ async function devInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     case 'stop_profile':
       return { ...defaultStatus(), running: false } as T
     case 'read_logs':
-      return sampleLogEntries() as T
+      return (args?.revision === 'preview' ? null : { revision: 'preview', entries: sampleLogEntries() }) as T
+    case 'check_local_listener':
+    case 'suggest_local_port':
+      throw new Error('请在桌面客户端中检查本地端口')
     case 'launch_at_login_enabled':
     case 'set_launch_at_login':
     case 'has_tunnel_password':
@@ -118,6 +132,10 @@ export const api = {
   deleteTunnelPassword: (tunnelId: string) => invokeCommand<void>('delete_tunnel_password', { tunnelId }),
   hasTunnelPassword: (tunnelId: string) => invokeCommand<boolean>('has_tunnel_password', { tunnelId }),
   testSsh: (tunnelId: string) => invokeCommand<void>('test_ssh', { tunnelId }),
+  checkLocalListener: (localIp: string, port: number) =>
+    invokeCommand<LocalListenerCheck>('check_local_listener', { localIp, port }),
+  suggestLocalPort: (localIp: string, remotePort: number, excludedPorts: number[]) =>
+    invokeCommand<number>('suggest_local_port', { localIp, remotePort, excludedPorts }),
   checkProfileStart: () => invokeCommand<StartupIssue[]>('check_profile_start'),
   startProfile: (mode?: StartMode) => invokeCommand<AppStatus>('start_profile', { mode }),
   retrySkippedServices: () => invokeCommand<AppStatus>('retry_skipped_services'),
@@ -125,7 +143,7 @@ export const api = {
   getStatus: () => invokeCommand<AppStatus>('get_status'),
   testService: (serviceId: string) => invokeCommand<ServiceStatus>('test_service', { serviceId }),
   repairHosts: () => invokeCommand<void>('repair_hosts'),
-  readLogs: (maxLines = 600) => invokeCommand<AppLogEntry[]>('read_logs', { maxLines }),
+  readLogs: (maxLines = 600, revision?: string) => invokeCommand<LogSnapshot | null>('read_logs', { maxLines, revision }),
   openLogDir: () => invokeCommand<void>('open_log_dir'),
 }
 

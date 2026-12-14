@@ -14,7 +14,14 @@ TunnelDesk takes a narrower approach:
 2. You create service profiles for the domains and ports your apps already use.
 3. Each service chooses which tunnel it should use.
 4. Starting a profile writes a controlled hosts block and starts the required local listeners.
-5. Applications continue connecting to their original service hostnames.
+5. Applications continue connecting to their original service hostnames. By default, the local port follows the remote port.
+
+To use a different port on this machine, set the optional local port when adding or editing a service. For example, set the domain to `es.internal`, the remote port to `9200` and the local port to `19200`. Save and start the profile. Your application connects to `es.internal:19200` and TunnelDesk forwards to `es.internal:9200` over SSH. Clear the local port to follow the remote port again.
+
+- Paste `es.internal:9200` into the domain field to fill both remote fields and keep any local port override.
+- Choose automatic allocation beside the local port to skip ports already configured on that IP or currently unavailable. The probe releases the port immediately. Startup checks it again.
+- To duplicate a service, open the row's actions menu, choose **复制为新服务**, confirm the suggested port, then add and save the new service. New IDs are independent of display names, including Chinese names. Renaming a service keeps its ID.
+- Services sharing a domain in a profile must share a local IP. Each local IP and port combination must be unique. A temporary OS conflict allows saving, but you must free the port or choose another one before starting.
 
 TunnelDesk does not enable TUN mode and does not change Clash, Mihomo, system proxy, browser proxy, WinHTTP, or VPN settings.
 
@@ -102,7 +109,7 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 netstat -ano | findstr :3306
 ```
 
-If the port is in an excluded range, running TunnelDesk as Administrator usually does not bypass it. Use a service/application port outside the excluded range, or adjust the Windows component or security product that reserved the port.
+If the port is in an excluded range, running TunnelDesk as Administrator usually does not bypass it. Choose a local port outside the excluded range and use it in your application. The remote service can keep its original port.
 
 ## Configuration Files
 

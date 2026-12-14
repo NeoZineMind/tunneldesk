@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use crate::error::{AppError, AppResult};
@@ -42,7 +42,9 @@ pub fn validate_settings_with_profiles(
     profiles: &ProfilesFile,
 ) -> AppResult<()> {
     validate_settings(settings)?;
-    validate_profiles(profiles)?;
+    // Existing profiles may predate the shared-domain check. Keep switching
+    // possible and let startup check only enabled services in the active profile.
+    validate_profile_structure(profiles)?;
     validate_tunnel_references(settings, profiles)
 }
 
@@ -100,6 +102,48 @@ pub fn validate_ssh_connection(ssh: &SshSettings) -> AppResult<()> {
 }
 
 pub fn validate_profiles(file: &ProfilesFile) -> AppResult<()> {
+    validate_profile_changes(file, None)
+}
+
+// Saving normalizes ordering across every profile. Ignore changes unrelated
+// to hosts when deciding whether legacy domain mappings need revalidation.
+fn hosts_mappings(profile: &ServiceProfile) -> HashSet<(&str, &str, &str)> {
+    profile
+        .services
+        .iter()
+        .map(|s| (s.id.as_str(), s.domain.as_str(), s.local_ip.as_str()))
+        .collect()
+}
+
+pub fn validate_profile_changes(
+    file: &ProfilesFile,
+    previous: Option<&ProfilesFile>,
+) -> AppResult<()> {
+    validate_profile_structure(file)?;
+    for profile in &file.profiles {
+        // Allow an unrelated profile to be saved while legacy mappings are repaired.
+        let old = previous.and_then(|f| f.profiles.iter().find(|p| p.id == profile.id));
+        if old.is_some_and(|p| hosts_mappings(p) == hosts_mappings(profile)) {
+            continue;
+        }
+        let mut domain_ips = HashMap::new();
+        for service in &profile.services {
+            hosts_core::validate_loopback_ipv4(&service.local_ip).map_err(AppError::Message)?;
+            let shared_ip = domain_ips
+                .entry(service.domain.to_ascii_lowercase())
+                .or_insert(&service.local_ip);
+            if *shared_ip != &service.local_ip {
+                return Err(AppError::Message(format!(
+                    "配置 {} 的同一域名 {} 必须使用相同的本地 IP（{} 和 {}）",
+                    profile.name, service.domain, shared_ip, service.local_ip
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_profile_structure(file: &ProfilesFile) -> AppResult<()> {
     if file.profiles.is_empty() {
         return Err(AppError::Message(String::from(
             "At least one profile is required",
@@ -194,21 +238,25 @@ fn validate_profile(profile: &ServiceProfile) -> AppResult<()> {
                 service.name
             )));
         }
+        if service.local_port == Some(0) {
+            return Err(AppError::Message(format!(
+                "Local port must be between 1 and 65535: {}",
+                service.name
+            )));
+        }
 
-        let local_ip: IpAddr = service.local_ip.parse().map_err(|_| {
-            AppError::Message(format!(
-                "Local IP must be a valid loopback address: {}",
-                service.local_ip
-            ))
-        })?;
-        if !local_ip.is_loopback() {
+        if !service
+            .local_ip
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        {
             return Err(AppError::Message(format!(
                 "Local IP must be loopback for {}: {}",
                 service.name, service.local_ip
             )));
         }
 
-        let listener = format!("{}:{}", service.local_ip, service.port);
+        let listener = service.listener_address();
         if !listeners.insert(listener.clone()) {
             return Err(AppError::Message(format!(
                 "Duplicate local listener in profile {}: {}",
@@ -271,6 +319,7 @@ mod tests {
             domain: format!("{id}.example.internal"),
             remark: String::new(),
             port,
+            local_port: None,
             local_ip: String::from(local_ip),
             tunnel_id: String::from(tunnel_id),
             sort_order: 10,
@@ -324,6 +373,65 @@ mod tests {
         let error = validate_profiles(&profiles).expect_err("duplicate listener should fail");
 
         assert!(error.to_string().contains("Duplicate local listener"));
+    }
+
+    #[test]
+    fn custom_ports_only_conflict_on_the_same_local_listener() {
+        let first = service("mysql", DEFAULT_TUNNEL_ID, "127.77.0.10", 3306);
+        let mut second = service("other", DEFAULT_TUNNEL_ID, "127.77.0.10", 3306);
+        second.local_port = Some(13306);
+        validate_profiles(&profile_with_services(vec![first.clone(), second.clone()])).unwrap();
+        second.port = 5432;
+        second.local_port = Some(3306);
+        let error =
+            validate_profiles(&profile_with_services(vec![first, second.clone()])).unwrap_err();
+        assert!(error.to_string().contains("127.77.0.10:3306"));
+        second.local_port = Some(0);
+        let error = validate_profiles(&profile_with_services(vec![second])).unwrap_err();
+        assert!(error.to_string().contains("Local port"));
+    }
+
+    #[test]
+    fn legacy_conflicts_do_not_block_switching_or_repairing_other_profiles() {
+        let a = service("a", DEFAULT_TUNNEL_ID, "127.77.0.10", 9200);
+        let mut b = service("b", DEFAULT_TUNNEL_ID, "127.77.0.11", 9201);
+        b.domain = a.domain.clone();
+        let saved = profile_with_services(vec![a, b]);
+        let config = settings(vec![TunnelConfig {
+            id: DEFAULT_TUNNEL_ID.into(),
+            name: "Default Tunnel".into(),
+            enabled: true,
+            ssh: ssh(),
+        }]);
+        validate_settings_with_profiles(&config, &saved).unwrap();
+        let mut changed = saved.clone();
+        let mut new_profile = changed.profiles[0].clone();
+        new_profile.id = "new".into();
+        new_profile.services.pop();
+        changed.profiles.push(new_profile);
+        changed.profiles[0].services[1].sort_order = 20;
+        validate_profile_changes(&changed, Some(&saved)).unwrap();
+        changed.profiles[0].services[1].local_ip = "127.77.0.12".into();
+        assert!(validate_profile_changes(&changed, Some(&saved)).is_err());
+        changed.profiles[0].services[1].local_ip = "127.77.0.10".into();
+        validate_profile_changes(&changed, Some(&saved)).unwrap();
+    }
+
+    #[test]
+    fn rejects_inconsistent_hosts_entries_before_saving_or_importing() {
+        let first = service("es", DEFAULT_TUNNEL_ID, "127.77.0.10", 9200);
+        let mut second = service("es2", DEFAULT_TUNNEL_ID, "127.77.0.11", 9200);
+        second.domain = first.domain.to_ascii_uppercase();
+        second.local_port = Some(19200);
+        let invalid = profile_with_services(vec![first.clone(), second.clone()]);
+        assert!(validate_profiles(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("同一域名"));
+        second.local_ip = first.local_ip.clone();
+        validate_profiles(&profile_with_services(vec![first, second])).unwrap();
+        let ipv6 = service("es", DEFAULT_TUNNEL_ID, "::1", 9200);
+        assert!(validate_profiles(&profile_with_services(vec![ipv6])).is_err());
     }
 
     #[test]

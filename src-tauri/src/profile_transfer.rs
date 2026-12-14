@@ -5,9 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 use crate::error::{AppError, AppResult};
-use crate::model::{
-    AppSettings, ProfilesFile, ServiceConfig, ServiceProfile, PROFILES_SCHEMA_VERSION,
-};
+use crate::model::{AppSettings, ProfilesFile, ServiceProfile, PROFILES_SCHEMA_VERSION};
 use crate::validation;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,6 +32,7 @@ pub struct ServiceOverwritePreview {
     pub old_group: String,
     pub old_domain: String,
     pub old_port: u16,
+    pub old_local_port: u16,
     pub old_local_ip: String,
     pub old_tunnel_id: String,
     pub old_sort_order: u32,
@@ -41,6 +40,7 @@ pub struct ServiceOverwritePreview {
     pub new_group: String,
     pub new_domain: String,
     pub new_port: u16,
+    pub new_local_port: u16,
     pub new_local_ip: String,
     pub new_tunnel_id: String,
     pub new_sort_order: u32,
@@ -331,11 +331,11 @@ fn merge_profile_services(
     let mut listeners = target_profile
         .services
         .iter()
-        .map(|service| (listener_key(service), service.id.clone()))
+        .map(|service| (service.listener_address(), service.id.clone()))
         .collect::<HashMap<_, _>>();
 
     for imported_service in imported_profile.services {
-        let listener = listener_key(&imported_service);
+        let listener = imported_service.listener_address();
         let existing_listener_service_id = listeners.get(&listener).cloned();
         let existing_service_position = target_profile
             .services
@@ -344,32 +344,21 @@ fn merge_profile_services(
 
         if let Some(existing_service_id) = existing_listener_service_id {
             if existing_service_id != imported_service.id {
-                let existing_service = target_profile
+                let existing_service_name = target_profile
                     .services
                     .iter()
                     .find(|service| service.id == existing_service_id)
-                    .cloned()
-                    .unwrap_or_else(|| ServiceConfig {
-                        id: existing_service_id.clone(),
-                        name: existing_service_id.clone(),
-                        group: String::new(),
-                        domain: String::new(),
-                        remark: String::new(),
-                        port: imported_service.port,
-                        local_ip: imported_service.local_ip.clone(),
-                        tunnel_id: imported_service.tunnel_id.clone(),
-                        sort_order: imported_service.sort_order,
-                        enabled: false,
-                    });
+                    .map(|service| service.name.clone())
+                    .unwrap_or_else(|| existing_service_id.clone());
                 preview.conflicts.push(ServiceImportConflict {
                     profile_id: target_profile.id.clone(),
                     profile_name: target_profile.name.clone(),
+                    port: imported_service.listener_port(),
                     service_id: imported_service.id,
                     service_name: imported_service.name,
                     local_ip: imported_service.local_ip,
-                    port: imported_service.port,
-                    existing_service_id: existing_service.id,
-                    existing_service_name: existing_service.name,
+                    existing_service_id,
+                    existing_service_name,
                     reason: String::from("Local listener is already used by another service"),
                 });
                 continue;
@@ -387,6 +376,7 @@ fn merge_profile_services(
                 old_group: old_service.group.clone(),
                 old_domain: old_service.domain.clone(),
                 old_port: old_service.port,
+                old_local_port: old_service.listener_port(),
                 old_local_ip: old_service.local_ip.clone(),
                 old_tunnel_id: old_service.tunnel_id.clone(),
                 old_sort_order: old_service.sort_order,
@@ -394,11 +384,12 @@ fn merge_profile_services(
                 new_group: imported_service.group.clone(),
                 new_domain: imported_service.domain.clone(),
                 new_port: imported_service.port,
+                new_local_port: imported_service.listener_port(),
                 new_local_ip: imported_service.local_ip.clone(),
                 new_tunnel_id: imported_service.tunnel_id.clone(),
                 new_sort_order: imported_service.sort_order,
             });
-            listeners.remove(&listener_key(&old_service));
+            listeners.remove(&old_service.listener_address());
             listeners.insert(listener, imported_service.id.clone());
             target_profile.services[position] = imported_service;
         } else {
@@ -409,14 +400,12 @@ fn merge_profile_services(
     }
 }
 
-fn listener_key(service: &ServiceConfig) -> String {
-    format!("{}:{}", service.local_ip, service.port)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BehaviorSettings, TunnelConfig, DEFAULT_PROFILE_ID, DEFAULT_TUNNEL_ID};
+    use crate::model::{
+        BehaviorSettings, ServiceConfig, TunnelConfig, DEFAULT_PROFILE_ID, DEFAULT_TUNNEL_ID,
+    };
 
     fn settings(tunnel_ids: &[&str]) -> AppSettings {
         AppSettings {
@@ -463,6 +452,7 @@ mod tests {
             domain: format!("{id}.example.internal"),
             remark: String::new(),
             port,
+            local_port: None,
             local_ip: local_ip.to_string(),
             tunnel_id: tunnel_id.to_string(),
             sort_order: 10,
@@ -504,6 +494,7 @@ mod tests {
                 "default",
                 vec![ServiceConfig {
                     domain: String::from("mysql.changed.internal"),
+                    local_port: Some(13306),
                     remark: String::new(),
                     ..service("mysql", "default", "127.77.0.10", 3306)
                 }],
@@ -522,6 +513,9 @@ mod tests {
         assert_eq!(preview.updated_service_count, 1);
         assert_eq!(preview.overwrites[0].old_domain, "mysql.example.internal");
         assert_eq!(preview.overwrites[0].new_domain, "mysql.changed.internal");
+        assert_eq!(preview.overwrites[0].old_local_port, 3306);
+        assert_eq!(preview.overwrites[0].new_local_port, 13306);
+        assert_eq!(preview.overwrites[0].new_port, 3306);
         assert!(preview.can_apply);
     }
 
@@ -534,7 +528,10 @@ mod tests {
         )]);
         let imported = profiles(vec![profile(
             "default",
-            vec![service("redis", "default", "127.77.0.10", 3306)],
+            vec![ServiceConfig {
+                local_port: Some(3306),
+                ..service("redis", "default", "127.77.0.10", 6379)
+            }],
         )]);
 
         let preview =
@@ -542,6 +539,7 @@ mod tests {
 
         assert_eq!(preview.skipped_service_count, 1);
         assert_eq!(preview.conflicts[0].service_id, "redis");
+        assert_eq!(preview.conflicts[0].port, 3306);
         assert_eq!(preview.conflicts[0].existing_service_id, "mysql");
     }
 

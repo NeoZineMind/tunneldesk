@@ -51,6 +51,7 @@ export function normalizeProfiles(value?: Partial<ProfilesFile> | null, fallback
           group: service.group?.trim() || '',
           remark: service.remark || '',
           port: Number(service.port),
+          localPort: service.localPort == null ? null : Number(service.localPort),
           tunnelId: service.tunnelId || fallbackTunnelId,
           sortOrder: Number.isFinite(sortOrder) && sortOrder > 0 ? sortOrder : (index + 1) * 10,
           enabled: service.enabled ?? true,

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, h, ref } from 'vue'
-import { DeleteOutlined, EditOutlined, ExclamationCircleOutlined, DownOutlined, RightOutlined, HolderOutlined, MoreOutlined } from '@ant-design/icons-vue'
+import { CopyOutlined, DeleteOutlined, EditOutlined, ExclamationCircleOutlined, DownOutlined, RightOutlined, HolderOutlined, MoreOutlined } from '@ant-design/icons-vue'
 import { App, type TableColumnsType } from 'ant-design-vue'
 import type { ServiceConfig } from '@/shared/types'
-import CopyableDomain from '@/shared/ui/CopyableDomain.vue'
+import ServiceConnection from '@/shared/ui/ServiceConnection.vue'
+import { listenerAddress } from '@/shared/domain/serviceEndpoint'
 import StatusTag from '@/shared/ui/StatusTag.vue'
 import { displayServiceStatus } from '@/shared/domain/serviceStatus'
 import { useAppStore } from '@/stores/appStore'
@@ -41,7 +42,8 @@ const visibleGroups = computed(() =>
     .filter((group) => group.services.length),
 )
 
-defineEmits<{
+const emit = defineEmits<{
+  duplicate: [serviceId: string]
   view: [serviceId: string]
   edit: [serviceId: string]
 }>()
@@ -126,6 +128,10 @@ function setEnabled(record: ServiceConfig, checked: boolean) {
 
 function handleRowAction(action: string, record: ServiceConfig) {
   if (!store.canEditServices) return
+  if (action === 'duplicate') {
+    emit('duplicate', record.id)
+    return
+  }
   if (action === 'delete') {
     modal.confirm({
       title: '删除服务？',
@@ -184,12 +190,12 @@ function dropPlacement(targetId: string, clientY: number) {
               </a-tooltip>
               <div class="min-w-0">
                 <button type="button" class="service-name" :title="record.name" @click="$emit('view', record.id)">{{ record.name }}</button>
-                <span class="mono block truncate text-xs text-[var(--text-muted)]" :title="record.localIp">{{ record.localIp }}</span>
+                <span class="mono block truncate text-xs text-[var(--text-muted)]" :title="listenerAddress(record as ServiceConfig)">{{ listenerAddress(record as ServiceConfig) }}</span>
               </div>
             </div>
           </template>
           <template v-else-if="column.key === 'address'">
-            <CopyableDomain :value="`${record.domain}:${record.port}`" label="连接地址" mono />
+            <ServiceConnection :service="record as ServiceConfig" />
           </template>
           <template v-else-if="column.key === 'tunnelId'">
             <span class="block truncate" :title="store.tunnelName(record.tunnelId)">{{ store.tunnelName(record.tunnelId) }}</span>
@@ -206,6 +212,7 @@ function dropPlacement(targetId: string, clientY: number) {
                 <a-button type="text" size="small" aria-label="更多操作" :disabled="!store.canEditServices"><template #icon><MoreOutlined /></template></a-button>
                 <template #overlay>
                   <a-menu @click="(event) => handleRowAction(String(event.key), record as ServiceConfig)">
+                    <a-menu-item key="duplicate" :disabled="!store.canEditServices"><template #icon><CopyOutlined /></template>复制为新服务</a-menu-item>
                     <a-menu-item key="delete" danger :disabled="!store.canEditServices"><template #icon><DeleteOutlined /></template>删除</a-menu-item>
                   </a-menu>
                 </template>

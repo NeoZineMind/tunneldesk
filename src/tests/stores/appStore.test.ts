@@ -537,6 +537,36 @@ describe('appStore', () => {
     expect(mockApi.saveTunnelPassword).toHaveBeenCalledWith('default', 'secret')
   })
 
+  it('keeps distinct service IDs for Chinese names across rename, save and reload', async () => {
+    const store = useAppStore()
+    for (const name of ['生产数据库', '北京 ES', '美国 ES']) {
+      expect(store.addService({
+        ...defaultServiceDraft(), name, domain: 'db.internal', localPort: 13306 + store.currentProfile.services.length,
+      })).toBe(true)
+    }
+    const ids = store.currentProfile.services.map((item) => item.id)
+    expect(new Set(ids).size).toBe(3)
+    expect(ids.every(Boolean)).toBe(true)
+    const first = store.currentProfile.services[0]
+    expect(store.updateService(first.id, { ...first, name: '主库' })).toBe(true)
+    expect(await store.saveProfiles()).toBe(true)
+    mockApi.loadProfiles.mockResolvedValueOnce(mockApi.saveProfiles.mock.calls[0][0])
+    await store.refresh()
+    expect(store.currentProfile.services.find((service) => service.name === '主库')?.id).toBe(first.id)
+    expect(store.currentProfile.services.map((item) => item.id).sort()).toEqual(ids.sort())
+  })
+
+  it('rejects inconsistent local IPs for the same domain on both add and edit', () => {
+    const store = useAppStore()
+    const first = { ...serviceDraft(), domain: 'db.internal' }
+    const second = { ...first, id: 'other', domain: 'DB.internal', localIp: '127.77.0.11', localPort: 13306 }
+    expect(store.addService(first)).toBe(true)
+    expect(store.addService(second)).toBe(false)
+    expect(store.message).toContain(first.localIp)
+    expect(store.addService({ ...second, domain: 'db2.internal' })).toBe(true)
+    expect(store.updateService(second.id, second)).toBe(false)
+  })
+
   it('adds and removes services in the default profile', () => {
     const store = useAppStore()
 
@@ -556,8 +586,25 @@ describe('appStore', () => {
     expect(added).toBe(true)
     expect(store.currentProfile.services).toHaveLength(1)
 
-    store.removeService('mysql')
+    store.removeService(store.currentProfile.services[0].id)
     expect(store.currentProfile.services).toHaveLength(0)
+  })
+
+  it('saves custom local ports, checks the listener and lets an edit clear the override', async () => {
+    const store = useAppStore()
+    const first = { ...serviceDraft(), localPort: 13306 }
+    const second = { ...serviceDraft(), id: 'replica', name: 'Replica' }
+    expect(store.addService(first)).toBe(true)
+    expect(store.addService(second)).toBe(true)
+    expect(store.updateService(second.id, { ...second, port: 5432, localPort: 13306 })).toBe(false)
+    expect(store.message).toContain('127.77.0.10:13306')
+    expect(store.updateService(second.id, { ...second, localPort: 0 })).toBe(false)
+    expect(await store.saveProfiles()).toBe(true)
+    expect(mockApi.saveProfiles.mock.calls[0][0].profiles[0].services[0]).toMatchObject({ port: 3306, localPort: 13306 })
+    expect(store.currentProfile.services[0].localPort).toBe(13306)
+    expect(store.updateService(first.id, { ...first, port: 5432, localPort: null })).toBe(true)
+    expect(await store.saveProfiles()).toBe(true)
+    expect(store.currentProfile.services[0]).toMatchObject({ port: 5432, localPort: null })
   })
 
   it('updates an existing service without changing its id', () => {
@@ -576,7 +623,8 @@ describe('appStore', () => {
       enabled: true,
     })
 
-    const updated = store.updateService('mysql', {
+    const originalId = store.currentProfile.services[0].id
+    const updated = store.updateService(originalId, {
       id: 'ignored',
       name: 'Primary MySQL',
       group: 'Database',
@@ -591,7 +639,7 @@ describe('appStore', () => {
 
     expect(updated).toBe(true)
     expect(store.currentProfile.services[0]).toEqual(expect.objectContaining({
-      id: 'mysql',
+      id: originalId,
       name: 'Primary MySQL',
       group: 'Database',
       domain: 'primary-mysql.internal',
@@ -630,7 +678,7 @@ describe('appStore', () => {
     const store = useAppStore()
 
     store.addService({
-      id: '',
+      id: 'mysql',
       name: 'MySQL',
       group: 'Database',
       domain: 'mysql.internal',
@@ -642,7 +690,7 @@ describe('appStore', () => {
       enabled: true,
     })
     store.addService({
-      id: '',
+      id: 'postgres',
       name: 'Postgres',
       group: 'Database',
       domain: 'postgres.internal',
@@ -680,7 +728,7 @@ describe('appStore', () => {
     const store = useAppStore()
 
     store.addService({
-      id: '',
+      id: 'mysql',
       name: 'MySQL',
       group: 'Database',
       domain: 'mysql.internal',
@@ -692,7 +740,7 @@ describe('appStore', () => {
       enabled: true,
     })
     store.addService({
-      id: '',
+      id: 'postgres',
       name: 'Postgres',
       group: 'Database',
       domain: 'postgres.internal',
@@ -704,7 +752,7 @@ describe('appStore', () => {
       enabled: true,
     })
     store.addService({
-      id: '',
+      id: 'redis',
       name: 'Redis',
       group: 'Cache',
       domain: 'redis.internal',
@@ -861,6 +909,7 @@ describe('appStore', () => {
           oldGroup: '',
           oldDomain: 'mysql.old',
           oldPort: 3306,
+          oldLocalPort: 3306,
           oldLocalIp: '127.77.0.10',
           oldTunnelId: 'default',
           oldSortOrder: 10,
@@ -868,6 +917,7 @@ describe('appStore', () => {
           newGroup: 'Database',
           newDomain: 'mysql.new',
           newPort: 3306,
+          newLocalPort: 13306,
           newLocalIp: '127.77.0.10',
           newTunnelId: 'default',
           newSortOrder: 20,

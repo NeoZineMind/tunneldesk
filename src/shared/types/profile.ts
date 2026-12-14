@@ -5,6 +5,7 @@ export interface ServiceConfig {
   domain: string
   remark: string
   port: number
+  localPort?: number | null
   localIp: string
   tunnelId: string
   sortOrder: number

@@ -4,7 +4,8 @@ import type { TableColumnsType } from 'ant-design-vue'
 import { ImportOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { useRouter } from 'vue-router'
 import StatusTag from '@/shared/ui/StatusTag.vue'
-import CopyableDomain from '@/shared/ui/CopyableDomain.vue'
+import ServiceConnection from '@/shared/ui/ServiceConnection.vue'
+import { listenerAddress } from '@/shared/domain/serviceEndpoint'
 import { displayServiceStatus } from '@/shared/domain/serviceStatus'
 import { useAppStore } from '@/stores/appStore'
 import type { ServiceConfig } from '@/shared/types'
@@ -42,13 +43,13 @@ function hasError(service: ServiceConfig) { return service.enabled && ['error', 
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">
           <div class="truncate font-medium" :title="record.name">{{ record.name }}</div>
-          <div class="mono truncate text-xs text-[var(--text-muted)]" :title="record.localIp">{{ record.localIp }}</div>
+          <div class="mono truncate text-xs text-[var(--text-muted)]" :title="listenerAddress(record as ServiceConfig)">{{ listenerAddress(record as ServiceConfig) }}</div>
           <details v-if="hasError(record as ServiceConfig)" class="service-error">
             <summary :title="statusFor(record as ServiceConfig).message">{{ statusFor(record as ServiceConfig).message }}</summary>
             <p>{{ statusFor(record as ServiceConfig).message }}</p>
           </details>
         </template>
-        <template v-else-if="column.key === 'address'"><CopyableDomain :value="`${record.domain}:${record.port}`" label="连接地址" mono /></template>
+        <template v-else-if="column.key === 'address'"><ServiceConnection :service="record as ServiceConfig" /></template>
         <template v-else-if="column.key === 'tunnelId'"><span class="block truncate" :title="store.tunnelName(record.tunnelId)">{{ store.tunnelName(record.tunnelId) }}</span></template>
         <template v-else-if="column.key === 'state'"><StatusTag :state="statusFor(record as ServiceConfig).state" /></template>
         <template v-else-if="column.key === 'actions'"><RouterLink :to="{ name: 'diagnostics', query: { serviceId: record.id } }">查看诊断</RouterLink></template>
