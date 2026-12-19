@@ -14,8 +14,8 @@ const MAX_LINE: usize = 64 * 1024;
 
 #[derive(serde::Serialize)]
 pub struct LogSnapshot {
-    revision: String,
-    entries: Vec<LogEntry>,
+    pub(crate) revision: String,
+    pub(crate) entries: Vec<LogEntry>,
 }
 
 pub fn snapshot(

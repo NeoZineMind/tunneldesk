@@ -24,15 +24,25 @@ fn run(operation: &str, exe: &Path) -> AppResult<String> {
     let output = command(SCRIPT, operation, exe).output()?;
     if !output.status.success() {
         return Err(AppError::Message(format!(
-            "Failed to update Windows login task: {}",
+            "Windows login task {operation} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub fn enabled(exe: &Path) -> bool {
-    run("query", exe).is_ok_and(|output| output == "true")
+pub fn enabled_checked(exe: &Path) -> AppResult<bool> {
+    parse_enabled(&run("query", exe)?)
+}
+
+fn parse_enabled(output: &str) -> AppResult<bool> {
+    match output {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(AppError::Message(
+            "Invalid Windows login task query response".into(),
+        )),
+    }
 }
 
 pub fn set_enabled(enabled: bool, exe: &Path) -> AppResult<()> {
@@ -47,7 +57,12 @@ mod tests {
     // mutations with in-memory doubles. No installed tasks or registry are touched.
     const MOCK_TASKS: &str = r#"
 function Get-ScheduledTask { param($TaskName, $TaskPath, $ErrorAction)
-    if ($env:TUNNELDESK_TEST_TASK) { $env:TUNNELDESK_TEST_TASK | ConvertFrom-Json }
+    if ($env:TUNNELDESK_TEST_TASK) {
+        $task = $env:TUNNELDESK_TEST_TASK | ConvertFrom-Json
+        if (-not $task.TaskName) { $task | Add-Member -NotePropertyName TaskName -NotePropertyValue $startupTaskName }
+        if (-not $task.TaskPath) { $task | Add-Member -NotePropertyName TaskPath -NotePropertyValue '\' }
+        $task
+    }
 }
 function New-ScheduledTaskAction { param($Execute) @{ Execute = $Execute } }
 function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User) @{ User = $User; AtLogOn = [bool]$AtLogOn } }
@@ -98,6 +113,28 @@ function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm) $scrip
         assert_eq!(task["Settings"]["MultipleInstances"], "IgnoreNew");
         assert_eq!(task["Settings"]["BatteryAllowed"], true);
         assert_eq!(task["Settings"]["BatteryContinues"], true);
+    }
+
+    #[test]
+    fn query_requires_a_boolean_response_instead_of_treating_errors_as_disabled() {
+        assert!(parse_enabled("true").unwrap());
+        assert!(!parse_enabled("false").unwrap());
+        for response in ["", "access denied", "False", "null", "false\nwarning"] {
+            assert!(parse_enabled(response).is_err());
+        }
+    }
+
+    #[test]
+    fn query_filters_task_identity_and_propagates_enumeration_failure() {
+        let exe = Path::new(r"C:\Apps\tunneldesk.exe");
+        let other =
+            r#"{"TaskName":"OtherApplication","TaskPath":"\\","Description":"Other owner"}"#;
+        let absent = mock_run("query", exe, "", Some(other));
+        assert!(absent.status.success());
+        assert_eq!(String::from_utf8_lossy(&absent.stdout).trim(), "false");
+        let denied = mock_run("query", exe, "function Get-ScheduledTask { param($ErrorAction) Write-Error 'fixture enumeration denied' }", None);
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("fixture enumeration denied"));
     }
 
     #[test]

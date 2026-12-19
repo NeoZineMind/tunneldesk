@@ -23,7 +23,7 @@ pub struct Login {
 
 pub async fn login(
     tunnel: &crate::model::TunnelConfig,
-    app: Option<&tauri::AppHandle>,
+    app: Option<&dyn crate::host_key::Prompt>,
 ) -> AppResult<Login> {
     use crate::model::AuthMethod;
     let fingerprint = crate::host_key::resolve(&tunnel.ssh, app, false).await?;

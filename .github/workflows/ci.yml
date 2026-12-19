@@ -38,3 +38,7 @@ jobs:
         working-directory: src-tauri
       - run: cargo test
         working-directory: src-tauri
+      - run: cargo clippy --locked --no-default-features --features cpui-ui --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: cargo test --locked --no-default-features --features cpui-ui
+        working-directory: src-tauri

@@ -8,6 +8,11 @@ use crate::model::{
 };
 
 pub fn validate_settings(settings: &AppSettings) -> AppResult<()> {
+    if settings.schema_version != crate::model::SETTINGS_SCHEMA_VERSION {
+        return Err(AppError::Message(
+            "Unsupported settings schema version".into(),
+        ));
+    }
     if settings.tunnels.is_empty() {
         return Err(AppError::Message(String::from(
             "At least one tunnel is required",
@@ -149,6 +154,11 @@ pub fn validate_profile_changes(
 }
 
 fn validate_profile_structure(file: &ProfilesFile) -> AppResult<()> {
+    if file.schema_version != crate::model::PROFILES_SCHEMA_VERSION {
+        return Err(AppError::Message(
+            "Unsupported profiles schema version".into(),
+        ));
+    }
     if file.profiles.is_empty() {
         return Err(AppError::Message(String::from(
             "At least one profile is required",

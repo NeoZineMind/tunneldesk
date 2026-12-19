@@ -1,5 +1,7 @@
 # TunnelDesk
 
+Windows 用户可以使用 [Rust + CPUI 原生客户端](docs/cpui.md)。支持 x64 和 ARM64 便携构建，与 Tauri 版共用隧道配置和系统凭据库。
+
 TunnelDesk 是一个面向 Windows/Linux/macOS 的桌面 SSH 隧道管理工具，主要服务于本地开发场景。它让本地应用继续使用真实的服务域名和端口，同时由 TunnelDesk 把选中的域名映射到本机回环地址，并通过一个或多个 SSH 跳板机转发流量。
 
 English documentation: [README.md](README.md).

@@ -23,12 +23,21 @@ pub fn set_launch_at_login(enabled: bool) -> AppResult<()> {
     platform_set_launch_at_login(enabled)
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn launch_at_login_enabled() -> bool {
+    launch_at_login_enabled_checked().unwrap_or(false)
+}
+
+pub fn launch_at_login_enabled_checked() -> AppResult<bool> {
     #[cfg(target_os = "windows")]
-    let Ok(_guard) = WINDOWS_STARTUP_LOCK.lock() else {
-        return false;
-    };
-    platform_launch_at_login_enabled()
+    {
+        let _guard = WINDOWS_STARTUP_LOCK
+            .lock()
+            .map_err(|_| AppError::Message(String::from("Windows startup lock poisoned")))?;
+        crate::windows_startup::enabled_checked(&std::env::current_exe()?)
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(platform_launch_at_login_enabled())
 }
 
 #[cfg(target_os = "windows")]
@@ -57,14 +66,6 @@ fn platform_set_launch_at_login(enabled: bool) -> AppResult<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn platform_launch_at_login_enabled() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    crate::windows_startup::enabled(&exe)
-}
-
-#[cfg(target_os = "windows")]
 fn enable_windows_launch_at_login() -> AppResult<()> {
     let exe = std::env::current_exe()?;
     // Register successfully before removing the old startup entry. An elevated
@@ -81,6 +82,7 @@ fn disable_windows_launch_at_login() -> AppResult<()> {
 }
 
 #[cfg(target_os = "windows")]
+#[cfg(feature = "tauri-ui")]
 pub fn migrate_windows_launch_at_login() -> AppResult<()> {
     let _guard = WINDOWS_STARTUP_LOCK
         .lock()

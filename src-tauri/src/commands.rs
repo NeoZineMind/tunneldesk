@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::host_key::Prompt;
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::config;
@@ -10,10 +12,12 @@ use crate::error::{to_command_error, AppError};
 use crate::health;
 use crate::hosts;
 use crate::model::{
-    AppSettings, AppStatus, ConfigBackupInfo, ConfigRestoreResult, LogEntry, ProfilesFile,
-    ServiceConfig, ServiceProfile, ServiceState, ServiceStatus, TunnelConfig, TunnelStatus,
+    AppSettings, AppStatus, ConfigBackupInfo, LogEntry, ProfilesFile, ServiceConfig,
+    ServiceProfile, ServiceState, ServiceStatus, TunnelConfig, TunnelStatus,
 };
+#[cfg(feature = "tauri-ui")]
 use crate::profile_transfer::{ProfilesImportApplyResult, ProfilesImportPreview, TunnelMapping};
+#[cfg(feature = "tauri-ui")]
 use crate::startup;
 use crate::state::AppState;
 use crate::tunnel;
@@ -21,18 +25,21 @@ use crate::validation;
 
 type CommandResult<T> = Result<T, String>;
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn load_settings() -> CommandResult<AppSettings> {
     config::load_settings().map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn launch_at_login_enabled() -> CommandResult<bool> {
-    tauri::async_runtime::spawn_blocking(startup::launch_at_login_enabled)
+    tokio::task::spawn_blocking(startup::launch_at_login_enabled)
         .await
         .map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn save_settings(settings: AppSettings) -> CommandResult<AppSettings> {
     let profiles = config::load_profiles().unwrap_or_default();
@@ -44,9 +51,10 @@ pub fn save_settings(settings: AppSettings) -> CommandResult<AppSettings> {
     Ok(normalized)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn set_launch_at_login(enabled: bool) -> CommandResult<bool> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         startup::set_launch_at_login(enabled).map_err(to_command_error)?;
         Ok(startup::launch_at_login_enabled())
     })
@@ -54,11 +62,13 @@ pub async fn set_launch_at_login(enabled: bool) -> CommandResult<bool> {
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn load_profiles() -> CommandResult<ProfilesFile> {
     config::load_profiles().map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn save_profiles(profiles: ProfilesFile) -> CommandResult<ProfilesFile> {
     let previous = config::load_profiles().ok();
@@ -70,27 +80,31 @@ pub fn save_profiles(profiles: ProfilesFile) -> CommandResult<ProfilesFile> {
     Ok(profiles)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn list_config_backups() -> CommandResult<Vec<ConfigBackupInfo>> {
     config::list_config_backups().map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
-pub fn restore_config_backup(backup_id: String) -> CommandResult<ConfigRestoreResult> {
+pub fn restore_config_backup(
+    backup_id: String,
+) -> CommandResult<crate::model::ConfigRestoreResult> {
     config::restore_config_backup(backup_id).map_err(to_command_error)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn delete_config_backup(backup_id: String) -> CommandResult<()> {
     config::delete_config_backup(backup_id).map_err(to_command_error)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn export_profiles(path: String, profile_ids: Vec<String>) -> CommandResult<()> {
     crate::profile_transfer::export_profiles(PathBuf::from(path), profile_ids)
         .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn preview_profiles_import(
     path: String,
@@ -100,6 +114,7 @@ pub fn preview_profiles_import(
         .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn apply_profiles_import(
     path: String,
@@ -109,7 +124,7 @@ pub fn apply_profiles_import(
         .map_err(to_command_error)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn save_tunnel_password(
     tunnel_id: String,
     value: String,
@@ -127,7 +142,7 @@ pub fn save_tunnel_password(
     .map_err(to_command_error)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn delete_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> CommandResult<()> {
     let settings = config::load_settings().map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
@@ -138,6 +153,7 @@ pub fn delete_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> Co
     .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn has_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> CommandResult<bool> {
     let settings = config::load_settings().map_err(to_command_error)?;
@@ -148,10 +164,19 @@ pub fn has_tunnel_password(tunnel_id: String, passphrase: Option<bool>) -> Comma
     )))
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn review_host_key(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    tunnel_id: String,
+) -> CommandResult<String> {
+    review_host_key_for_core(&app, state.inner(), tunnel_id).await
+}
+
+pub async fn review_host_key_for_core(
+    app: &dyn Prompt,
+    state: &AppState,
     tunnel_id: String,
 ) -> CommandResult<String> {
     let _operation = state.operation.lock().await;
@@ -166,18 +191,23 @@ pub async fn review_host_key(
     let settings = config::load_settings().map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
     validation::validate_tunnel_for_connection(&tunnel).map_err(to_command_error)?;
-    crate::host_key::resolve(&tunnel.ssh, Some(&app), true)
+    crate::host_key::resolve(&tunnel.ssh, Some(app), true)
         .await
         .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn test_ssh(app: tauri::AppHandle, tunnel_id: String) -> CommandResult<()> {
+    test_ssh_for_core(&app, tunnel_id).await
+}
+
+pub async fn test_ssh_for_core(app: &dyn Prompt, tunnel_id: String) -> CommandResult<()> {
     let settings = config::load_settings().map_err(to_command_error)?;
     validation::validate_settings(&settings).map_err(to_command_error)?;
     let tunnel = tunnel_by_id(&settings, &tunnel_id).map_err(to_command_error)?;
     validation::validate_tunnel_for_connection(&tunnel).map_err(to_command_error)?;
-    let login = credential::login(&tunnel, Some(&app))
+    let login = credential::login(&tunnel, Some(app))
         .await
         .map_err(to_command_error)?;
     tunnel::test_ssh(&tunnel.ssh, login)
@@ -185,9 +215,16 @@ pub async fn test_ssh(app: tauri::AppHandle, tunnel_id: String) -> CommandResult
         .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn check_profile_start(
     state: State<'_, AppState>,
+) -> CommandResult<Vec<crate::model::StartupIssue>> {
+    check_profile_start_for_core(state.inner()).await
+}
+
+pub async fn check_profile_start_for_core(
+    state: &AppState,
 ) -> CommandResult<Vec<crate::model::StartupIssue>> {
     let _operation = state.operation.lock().await;
     if !state
@@ -212,6 +249,7 @@ pub async fn check_profile_start(
     Ok(issues)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn start_profile(
     app: tauri::AppHandle,
@@ -221,10 +259,12 @@ pub async fn start_profile(
     start_profile_with_mode(state.inner(), mode, false, Some(&app)).await
 }
 
+#[cfg(feature = "tauri-ui")]
 pub async fn start_profile_for_state(state: &AppState) -> CommandResult<AppStatus> {
     start_profile_with_mode(state, None, false, None).await
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn retry_skipped_services(
     app: tauri::AppHandle,
@@ -239,11 +279,11 @@ pub async fn retry_skipped_services(
     .await
 }
 
-async fn start_profile_with_mode(
+pub(crate) async fn start_profile_with_mode(
     state: &AppState,
     mode: Option<crate::model::StartMode>,
     retry: bool,
-    app: Option<&tauri::AppHandle>,
+    app: Option<&dyn Prompt>,
 ) -> CommandResult<AppStatus> {
     let _operation = state.operation.lock().await;
     let settings = config::load_settings().map_err(to_command_error)?;
@@ -376,8 +416,18 @@ async fn start_profile_with_mode(
         .map_err(|_| "Startup report state lock is poisoned")? = Some(execution.report);
     get_status_for_state(state)
 }
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn stop_profile(state: State<'_, AppState>) -> CommandResult<AppStatus> {
+    stop_profile_for_core(state.inner()).await
+}
+
+pub async fn stop_profile_for_core(state: &AppState) -> CommandResult<AppStatus> {
+    shutdown(state, true).await?;
+    get_status_for_state(state)
+}
+
+pub(crate) async fn shutdown(state: &AppState, cleanup: bool) -> CommandResult<()> {
     let _operation = state.operation.lock().await;
     let runtimes = {
         let mut guard = state
@@ -405,10 +455,13 @@ pub async fn stop_profile(state: State<'_, AppState>) -> CommandResult<AppStatus
         .lock()
         .map_err(|_| "Startup profile state lock is poisoned")? = None;
 
-    hosts::remove_block().map_err(to_command_error)?;
-    get_status_for_state(state.inner())
+    if cleanup {
+        hosts::remove_block().map_err(to_command_error)?;
+    }
+    Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> CommandResult<AppStatus> {
     get_status_for_state(state.inner())
@@ -557,8 +610,13 @@ fn service_statuses_for_profile(
         .collect()
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn live_services(state: State<'_, AppState>) -> CommandResult<Vec<ServiceStatus>> {
+    live_services_for_core(state.inner())
+}
+
+pub fn live_services_for_core(state: &AppState) -> CommandResult<Vec<ServiceStatus>> {
     let guard = state
         .tunnels
         .lock()
@@ -569,9 +627,17 @@ pub fn live_services(state: State<'_, AppState>) -> CommandResult<Vec<ServiceSta
         .collect())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn test_service(
     state: State<'_, AppState>,
+    service_id: String,
+) -> CommandResult<ServiceStatus> {
+    test_service_for_core(state.inner(), service_id).await
+}
+
+pub async fn test_service_for_core(
+    state: &AppState,
     service_id: String,
 ) -> CommandResult<ServiceStatus> {
     let probe = state
@@ -588,8 +654,13 @@ pub async fn test_service(
         .map_err(to_command_error)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn repair_hosts(state: State<'_, AppState>) -> CommandResult<()> {
+    repair_hosts_for_core(state.inner()).await
+}
+
+pub async fn repair_hosts_for_core(state: &AppState) -> CommandResult<()> {
     let _operation = state.operation.lock().await;
     if !state
         .tunnels
@@ -602,14 +673,14 @@ pub async fn repair_hosts(state: State<'_, AppState>) -> CommandResult<()> {
     hosts::remove_block().map_err(to_command_error)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub async fn read_logs(
     max_lines: Option<usize>,
     revision: Option<String>,
 ) -> CommandResult<Option<crate::log_reader::LogSnapshot>> {
     let limit = max_lines.unwrap_or(600).clamp(1, 2_000);
     let logs_dir = config::logs_dir().map_err(to_command_error)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         crate::log_reader::snapshot(&logs_dir, limit, revision.as_deref())
     })
     .await
@@ -617,7 +688,7 @@ pub async fn read_logs(
     .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn open_log_dir() -> CommandResult<()> {
     let path = config::logs_dir().map_err(to_command_error)?;
     #[cfg(target_os = "windows")]

@@ -101,6 +101,7 @@ pub fn export_profiles(path: PathBuf, profile_ids: Vec<String>) -> AppResult<()>
     config::save_profiles_to_path(path, &export)
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn preview_profiles_import(
     path: PathBuf,
     tunnel_mappings: Vec<TunnelMapping>,
@@ -111,13 +112,21 @@ pub fn preview_profiles_import(
     preview_profiles_import_from_files(&settings, &current, imported, tunnel_mappings)
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn apply_profiles_import(
     path: PathBuf,
     tunnel_mappings: Vec<TunnelMapping>,
 ) -> AppResult<ProfilesImportApplyResult> {
+    let imported = config::load_profiles_from_path(path)?;
+    apply_loaded(imported, tunnel_mappings)
+}
+
+pub(crate) fn apply_loaded(
+    imported: ProfilesFile,
+    tunnel_mappings: Vec<TunnelMapping>,
+) -> AppResult<ProfilesImportApplyResult> {
     let mut settings = config::load_settings()?;
     let current = config::load_profiles()?;
-    let imported = config::load_profiles_from_path(path)?;
     let prepared = prepare_imported_profiles(&settings, imported, &tunnel_mappings)?;
     if !prepared.missing_tunnels.is_empty() {
         return Err(AppError::Message(String::from(
@@ -139,9 +148,9 @@ pub fn apply_profiles_import(
     validation::validate_settings_with_profiles(&merged_settings, &outcome.profiles)?;
 
     let backup_path = config::create_config_backup()?;
-    config::save_profiles(&outcome.profiles)?;
     settings.current_profile_id = merged_settings.current_profile_id;
-    config::save_settings(&settings)?;
+    config::write_configuration_pair_in_dir(&config::app_dir()?, &settings, &outcome.profiles)?;
+    crate::monitor::configure(&settings.behavior);
 
     Ok(ProfilesImportApplyResult {
         settings,
@@ -151,7 +160,7 @@ pub fn apply_profiles_import(
     })
 }
 
-fn preview_profiles_import_from_files(
+pub(crate) fn preview_profiles_import_from_files(
     settings: &AppSettings,
     current: &ProfilesFile,
     imported: ProfilesFile,

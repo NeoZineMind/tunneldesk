@@ -51,9 +51,9 @@ pub(crate) async fn bind_listener(address: SocketAddr) -> std::io::Result<TcpLis
 
 #[derive(Debug, serde::Serialize)]
 pub struct ListenerCheck {
-    available: bool,
-    message: String,
-    owners: Vec<ListenerOwner>,
+    pub(crate) available: bool,
+    pub(crate) message: String,
+    pub(crate) owners: Vec<ListenerOwner>,
 }
 
 fn local_address(ip: &str, port: u16) -> Result<SocketAddr, String> {
@@ -65,7 +65,7 @@ fn local_address(ip: &str, port: u16) -> Result<SocketAddr, String> {
 }
 
 // Probe the same exclusive listener used by startup, then release it immediately.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub async fn check_local_listener(local_ip: String, port: u16) -> Result<ListenerCheck, String> {
     if port == 0 {
         return Err("本地端口必须是 1–65535 的整数".into());
@@ -98,7 +98,7 @@ pub async fn check_local_listener(local_ip: String, port: u16) -> Result<Listene
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub async fn suggest_local_port(
     local_ip: String,
     remote_port: u16,

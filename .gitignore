@@ -8,3 +8,6 @@ src-tauri/gen/
 .env
 .env.*
 !.env.example
+
+.tools/
+artifacts/cpui/

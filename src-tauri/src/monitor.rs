@@ -3,7 +3,9 @@ use crate::state::AppState;
 use crate::tunnel::Probe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
+#[cfg(feature = "tauri-ui")]
 use tauri::Manager;
+#[cfg(feature = "tauri-ui")]
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -25,6 +27,7 @@ pub fn configure(behavior: &BehaviorSettings) {
     );
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn network_restored() {
     WAKE.notify_one();
@@ -41,7 +44,26 @@ fn due(interval: u64, elapsed: Duration, since_tick: Duration, network_change: b
     interval > 0 && (elapsed.as_secs() >= interval || since_tick.as_secs() >= 10 || network_change)
 }
 
+#[cfg(feature = "tauri-ui")]
 pub async fn run(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    watch(&state, |alerts| {
+        let result = app
+            .notification()
+            .builder()
+            .title("TunnelDesk 连接异常")
+            .body(format!(
+                "{alerts} 个服务连续 3 次检测失败，请打开诊断查看详情。"
+            ))
+            .show();
+        if let Err(error) = result {
+            tracing::warn!("Desktop notification failed: {error}");
+        }
+    })
+    .await;
+}
+
+pub async fn watch(state: &AppState, notify: impl Fn(usize)) {
     let mut last = SystemTime::now();
     let mut tick = last;
     loop {
@@ -56,8 +78,7 @@ pub async fn run(app: tauri::AppHandle) {
         if !due(INTERVAL.load(Relaxed), elapsed, gap, change) {
             continue;
         }
-        let state = app.state::<AppState>();
-        let mut pending = snapshot(&state).into_iter();
+        let mut pending = snapshot(state).into_iter();
         let mut tasks = JoinSet::new();
         let mut alerts = 0;
         while INTERVAL.load(Relaxed) > 0 {
@@ -72,17 +93,7 @@ pub async fn run(app: tauri::AppHandle) {
             }
         }
         if alerts > 0 && ALERT.load(Relaxed) {
-            let result = app
-                .notification()
-                .builder()
-                .title("TunnelDesk 连接异常")
-                .body(format!(
-                    "{alerts} 个服务连续 3 次检测失败，请打开诊断查看详情。"
-                ))
-                .show();
-            if let Err(error) = result {
-                tracing::warn!("Desktop notification failed: {error}");
-            }
+            notify(alerts);
         }
         tick = SystemTime::now();
         last = tick;

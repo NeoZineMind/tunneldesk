@@ -3,11 +3,45 @@ use std::{collections::BTreeMap, io::ErrorKind, path::Path, sync::Arc, time::Dur
 
 use russh::client;
 use ssh_key::{HashAlg, PublicKey};
+#[cfg(feature = "tauri-ui")]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::model::SshSettings;
+
+pub(crate) trait Prompt: Send + Sync {
+    fn confirm(
+        &self,
+        title: &str,
+        action: &str,
+        body: String,
+    ) -> tokio::sync::oneshot::Receiver<bool>;
+}
+
+#[cfg(feature = "tauri-ui")]
+impl Prompt for tauri::AppHandle {
+    fn confirm(
+        &self,
+        title: &str,
+        action: &str,
+        body: String,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dialog()
+            .message(body)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                action.into(),
+                "取消".into(),
+            ))
+            .show(move |accepted| {
+                let _ = tx.send(accepted);
+            });
+        rx
+    }
+}
 
 type Pins = BTreeMap<String, String>;
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -80,7 +114,7 @@ pub(crate) async fn discover(ssh: &SshSettings) -> AppResult<String> {
 // verification button. Authentication always verifies the key again on its own socket.
 pub(crate) async fn resolve(
     ssh: &SshSettings,
-    app: Option<&tauri::AppHandle>,
+    app: Option<&dyn crate::host_key::Prompt>,
     review: bool,
 ) -> AppResult<String> {
     let address = endpoint(ssh);
@@ -113,18 +147,7 @@ pub(crate) async fn resolve(
         ),
     };
     let body = format!("{address}\n{intro}\n当前指纹\n{actual}\n\n请通过独立渠道向管理员核对指纹。无法确认时请取消。");
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(body)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            action.into(),
-            "取消".into(),
-        ))
-        .show(move |accepted| {
-            let _ = tx.send(accepted);
-        });
+    let rx = app.confirm(title, action, body);
     if rx.await != Ok(true) {
         return Err(AppError::HostKey("未确认服务器身份，已取消连接".into()));
     }

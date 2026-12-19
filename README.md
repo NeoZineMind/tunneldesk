@@ -1,5 +1,7 @@
 # TunnelDesk
 
+The [native Rust + CPUI client](docs/cpui.md) supports portable Windows x64 and ARM64 builds. It shares the SSH core, profiles and system credentials with the Tauri client. Build it with `./scripts/package-cpui.ps1 -Architecture x64` from PowerShell 7.
+
 TunnelDesk is a Windows/Linux/macOS desktop SSH tunnel manager for development services. It lets local applications keep using real service domains and ports, while TunnelDesk maps selected domains to loopback addresses and forwards traffic through one or more SSH jump hosts.
 
 中文文档请见 [README.zh-CN.md](README.zh-CN.md).

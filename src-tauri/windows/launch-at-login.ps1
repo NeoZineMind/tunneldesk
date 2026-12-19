@@ -4,7 +4,9 @@ $startupIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $startupSid = $startupIdentity.User.Value
 $startupTaskName = 'TunnelDesk-' + $startupSid
 $startupExe = $env:TUNNELDESK_STARTUP_EXE
-$startupTask = Get-ScheduledTask -TaskName $startupTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+# Enumerating before filtering distinguishes an absent task from a failed query.
+# https://learn.microsoft.com/powershell/module/scheduledtasks/get-scheduledtask
+$startupTask = Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq $startupTaskName -and $_.TaskPath -eq '\' }
 $startupDescription = 'TunnelDesk login startup (com.tunneldesk.app)'
 
 if ($startupTask -and $startupTask.Description -ne $startupDescription) {

@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+#[cfg(feature = "tauri-ui")]
 use tauri::{AppHandle, Manager};
 
 const WAKE_ADDR: &str = "127.0.0.1:40571";
@@ -28,7 +29,7 @@ pub fn notify_existing_instance() -> bool {
     matches!(stream.read(&mut buffer), Ok(size) if &buffer[..size] == WAKE_ACK)
 }
 
-pub fn start_wake_listener(app_handle: AppHandle) {
+pub fn start_wake_listener(show: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         let listener = match TcpListener::bind(WAKE_ADDR) {
             Ok(listener) => listener,
@@ -41,11 +42,12 @@ pub fn start_wake_listener(app_handle: AppHandle) {
         for connection in listener.incoming() {
             match connection {
                 Ok(mut stream) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                     let mut buffer = [0_u8; 32];
                     if let Ok(size) = stream.read(&mut buffer) {
                         if &buffer[..size] == WAKE_MESSAGE {
                             let _ = stream.write_all(WAKE_ACK);
-                            show_main_window(&app_handle);
+                            show();
                         }
                     }
                 }
@@ -57,6 +59,7 @@ pub fn start_wake_listener(app_handle: AppHandle) {
     });
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn show_main_window(app_handle: &AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();

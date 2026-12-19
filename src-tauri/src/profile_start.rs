@@ -42,7 +42,7 @@ trait Backend {
     fn write_hosts(&self, services: &[ServiceConfig]) -> AppResult<()>;
 }
 
-pub struct RealBackend<'a>(Option<&'a tauri::AppHandle>);
+pub struct RealBackend<'a>(Option<&'a dyn crate::host_key::Prompt>);
 
 impl Backend for RealBackend<'_> {
     type Runtime = TunnelRuntime;
@@ -224,7 +224,7 @@ async fn execute<B: Backend>(
 }
 
 pub async fn start(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&dyn crate::host_key::Prompt>,
     settings: &AppSettings,
     profile_id: &str,
     candidates: &[ServiceConfig],

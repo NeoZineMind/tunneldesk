@@ -27,6 +27,17 @@ pub struct Metrics {
     pub checking: Arc<tokio::sync::Mutex<()>>,
 }
 
+#[cfg(feature = "cpui-ui")]
+impl Traffic {
+    pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
+        (
+            self.active_connections.load(Relaxed),
+            self.uploaded_bytes.load(Relaxed),
+            self.downloaded_bytes.load(Relaxed),
+        )
+    }
+}
+
 impl Metrics {
     pub fn record(&mut self, healthy: bool, elapsed: std::time::Duration) -> bool {
         self.checked_at = Some(chrono::Utc::now().timestamp_millis());

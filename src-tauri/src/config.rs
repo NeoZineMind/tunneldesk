@@ -1,4 +1,5 @@
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
@@ -68,6 +69,12 @@ pub fn load_settings() -> AppResult<AppSettings> {
     read_settings_or_default(settings_path()?)
 }
 
+#[cfg(feature = "cpui-ui")]
+pub(crate) fn load_settings_existing() -> AppResult<AppSettings> {
+    read_settings_existing(settings_path()?)
+}
+
+#[cfg(feature = "tauri-ui")]
 pub fn save_settings(settings: &AppSettings) -> AppResult<()> {
     let mut normalized = settings.clone();
     normalize_settings_credentials(&mut normalized);
@@ -80,13 +87,24 @@ pub fn load_profiles() -> AppResult<ProfilesFile> {
     read_profiles_or_default(profiles_path()?)
 }
 
+#[cfg(feature = "cpui-ui")]
+pub(crate) fn load_profiles_existing() -> AppResult<ProfilesFile> {
+    read_profiles_existing(profiles_path()?)
+}
+
+#[cfg(feature = "tauri-ui")]
 pub fn save_profiles(profiles: &ProfilesFile) -> AppResult<()> {
     write_json_atomic(profiles_path()?, profiles)
 }
 
 pub fn load_profiles_from_path(path: PathBuf) -> AppResult<ProfilesFile> {
     let content = fs::read_to_string(path)?;
-    let mut value: serde_json::Value = serde_json::from_str(&content)?;
+    load_profiles_from_content(&content)
+}
+
+pub fn load_profiles_from_content(content: &str) -> AppResult<ProfilesFile> {
+    let mut value: serde_json::Value = serde_json::from_str(content)?;
+    validate_source_version(&value, PROFILES_SCHEMA_VERSION, "profiles")?;
     migrate_profiles_value(&mut value);
     Ok(serde_json::from_value(value)?)
 }
@@ -103,6 +121,15 @@ pub fn create_config_backup_in_dir(
     backup_dir: PathBuf,
     settings: AppSettings,
     profiles: ProfilesFile,
+) -> AppResult<PathBuf> {
+    create_config_backup_in_dir_protected(backup_dir, settings, profiles, &[])
+}
+
+fn create_config_backup_in_dir_protected(
+    backup_dir: PathBuf,
+    settings: AppSettings,
+    profiles: ProfilesFile,
+    protected_ids: &[&str],
 ) -> AppResult<PathBuf> {
     fs::create_dir_all(&backup_dir)?;
     let created_at = Local::now();
@@ -121,7 +148,13 @@ pub fn create_config_backup_in_dir(
         profiles,
     };
     write_json_atomic(candidate.clone(), &backup)?;
-    prune_config_backups_in_dir(&backup_dir, 20)?;
+    let generated_id = candidate
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let mut protected = protected_ids.to_vec();
+    protected.push(generated_id);
+    prune_config_backups_in_dir(&backup_dir, 20, &protected)?;
     Ok(candidate)
 }
 
@@ -157,14 +190,48 @@ pub fn list_config_backups_in_dir(backup_dir: PathBuf) -> AppResult<Vec<ConfigBa
     Ok(backups)
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn restore_config_backup(backup_id: String) -> AppResult<ConfigRestoreResult> {
-    let backup = read_config_backup(backup_id)?;
+    restore_config_backup_checked(backup_id, None)
+}
+
+pub(crate) fn restore_config_backup_checked(
+    backup_id: String,
+    expected: Option<&str>,
+) -> AppResult<ConfigRestoreResult> {
+    let result = restore_config_backup_in_dir(&app_dir()?, &backup_id, expected)?;
+    crate::monitor::configure(&result.settings.behavior);
+    Ok(result)
+}
+
+fn restore_config_backup_in_dir(
+    directory: &Path,
+    backup_id: &str,
+    expected: Option<&str>,
+) -> AppResult<ConfigRestoreResult> {
+    // Read and validate the selected bytes before any backup rotation or file writes.
+    let backup_dir = directory.join("backups");
+    let bytes = fs::read(config_backup_path_in_dir(&backup_dir, backup_id)?)?;
+    if expected.is_some_and(|value| value != backup_revision(&bytes)) {
+        return Err(AppError::Message(
+            "REVISION_CONFLICT: 所选备份已变化，请重新打开备份列表".into(),
+        ));
+    }
+    let mut backup: ConfigBackupFile = serde_json::from_slice(&bytes)?;
     validation_for_restore(&backup)?;
-    save_settings(&backup.settings)?;
-    save_profiles(&backup.profiles)?;
+    normalize_settings_credentials(&mut backup.settings);
+    let before = create_config_backup_in_dir_protected(
+        backup_dir,
+        read_settings_or_default(directory.join("settings.json"))?,
+        read_profiles_or_default(directory.join("profiles.json"))?,
+        &[backup_id],
+    )?;
+    write_configuration_pair_in_dir(directory, &backup.settings, &backup.profiles).map_err(
+        |error| AppError::Message(format!("{error}; 恢复前备份保存在 {}", before.display())),
+    )?;
     Ok(ConfigRestoreResult {
-        settings: load_settings()?,
-        profiles: load_profiles()?,
+        settings: backup.settings,
+        profiles: backup.profiles,
     })
 }
 
@@ -177,17 +244,26 @@ pub fn delete_config_backup(backup_id: String) -> AppResult<()> {
     Ok(())
 }
 
-fn read_config_backup(backup_id: String) -> AppResult<ConfigBackupFile> {
-    let path = config_backup_path(backup_id)?;
-    let content = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&content)?)
+pub(crate) fn backup_revision(bytes: &[u8]) -> String {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    format!("{:016x}", hash.finish())
 }
 
 fn config_backup_path(backup_id: String) -> AppResult<PathBuf> {
-    if backup_id.contains('/') || backup_id.contains('\\') || backup_id.contains("..") {
+    config_backup_path_in_dir(&backups_dir()?, &backup_id)
+}
+
+pub(crate) fn config_backup_path_in_dir(directory: &Path, backup_id: &str) -> AppResult<PathBuf> {
+    if backup_id.is_empty()
+        || backup_id.contains("..")
+        || !backup_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
         return Err(AppError::Message(String::from("Invalid backup id")));
     }
-    Ok(backups_dir()?.join(format!("{backup_id}.json")))
+    Ok(directory.join(format!("{backup_id}.json")))
 }
 
 fn read_backup_created_at(path: &Path) -> Option<String> {
@@ -207,19 +283,62 @@ fn backup_created_at_from_file_name(file_name: &str) -> String {
         .to_string()
 }
 
-fn prune_config_backups_in_dir(backup_dir: &Path, keep: usize) -> AppResult<()> {
+fn prune_config_backups_in_dir(
+    backup_dir: &Path,
+    keep: usize,
+    protected_ids: &[&str],
+) -> AppResult<()> {
     let backups = list_config_backups_in_dir(backup_dir.to_path_buf())?;
-    for backup in backups.into_iter().skip(keep) {
+    let mut remaining = backups.len();
+    for backup in backups.into_iter().rev() {
+        if remaining <= keep {
+            break;
+        }
+        if protected_ids.contains(&backup.id.as_str()) {
+            continue;
+        }
         let path = backup_dir.join(format!("{}.json", backup.id));
         if path.exists() {
             fs::remove_file(path)?;
         }
+        remaining -= 1;
     }
     Ok(())
 }
 
-fn validation_for_restore(backup: &ConfigBackupFile) -> AppResult<()> {
-    crate::validation::validate_settings_with_profiles(&backup.settings, &backup.profiles)
+pub(crate) fn validation_for_restore(backup: &ConfigBackupFile) -> AppResult<()> {
+    if backup.schema_version != 1 {
+        return Err(AppError::Message(
+            "Unsupported backup schema version".into(),
+        ));
+    }
+    crate::validation::validate_settings_with_profiles(&backup.settings, &backup.profiles)?;
+    if !backup
+        .profiles
+        .profiles
+        .iter()
+        .any(|p| p.id == backup.settings.current_profile_id)
+    {
+        return Err(AppError::Message(
+            "Current profile does not exist in backup".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_source_version(value: &serde_json::Value, current: u32, name: &str) -> AppResult<()> {
+    let version = value.get("schemaVersion");
+    if version.is_none()
+        || version
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|v| v == 1 || v == u64::from(current))
+    {
+        return Ok(());
+    }
+    Err(AppError::Message(format!(
+        "Unsupported {name} schemaVersion: {}",
+        version.unwrap()
+    )))
 }
 
 fn read_settings_or_default(path: PathBuf) -> AppResult<AppSettings> {
@@ -229,9 +348,13 @@ fn read_settings_or_default(path: PathBuf) -> AppResult<AppSettings> {
         write_json_atomic(path, &value)?;
         return Ok(value);
     }
+    read_settings_existing(path)
+}
 
+fn read_settings_existing(path: PathBuf) -> AppResult<AppSettings> {
     let content = fs::read_to_string(path)?;
     let mut value: serde_json::Value = serde_json::from_str(&content)?;
+    validate_source_version(&value, SETTINGS_SCHEMA_VERSION, "settings")?;
     migrate_settings_value(&mut value);
     let mut settings: AppSettings = serde_json::from_value(value)?;
     migrate_password_credentials(&settings);
@@ -245,11 +368,12 @@ fn read_profiles_or_default(path: PathBuf) -> AppResult<ProfilesFile> {
         write_json_atomic(path, &value)?;
         return Ok(value);
     }
+    read_profiles_existing(path)
+}
 
+fn read_profiles_existing(path: PathBuf) -> AppResult<ProfilesFile> {
     let content = fs::read_to_string(path)?;
-    let mut value: serde_json::Value = serde_json::from_str(&content)?;
-    migrate_profiles_value(&mut value);
-    Ok(serde_json::from_value(value)?)
+    load_profiles_from_content(&content)
 }
 
 fn migrate_settings_value(value: &mut serde_json::Value) {
@@ -400,6 +524,38 @@ where
     Ok(())
 }
 
+pub(crate) fn write_configuration_pair_in_dir(
+    directory: &Path,
+    settings: &AppSettings,
+    profiles: &ProfilesFile,
+) -> AppResult<()> {
+    let settings_path = directory.join("settings.json");
+    let previous = match fs::read(&settings_path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut normalized = settings.clone();
+    normalize_settings_credentials(&mut normalized);
+    write_json_atomic(settings_path.clone(), &normalized)?;
+    if let Err(error) = write_json_atomic(directory.join("profiles.json"), profiles) {
+        let rollback = match previous {
+            Some(bytes) => {
+                let temporary = settings_path.with_extension("recovery.tmp");
+                fs::write(&temporary, bytes).and_then(|_| fs::rename(temporary, settings_path))
+            }
+            None => fs::remove_file(settings_path),
+        };
+        return match rollback {
+            Ok(()) => Err(error),
+            Err(failure) => Err(AppError::Message(format!(
+                "{error}; rollback failed: {failure}"
+            ))),
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +687,163 @@ mod tests {
 
         let backups = list_config_backups_in_dir(backup_dir).unwrap();
         assert_eq!(backups.len(), 20);
+    }
+
+    #[test]
+    fn unknown_settings_versions_are_rejected_without_modifying_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let content = br#"{"schemaVersion":999,"futureField":"preserve"}"#;
+        fs::write(&path, content).unwrap();
+        assert!(read_settings_or_default(path.clone()).is_err());
+        assert_eq!(fs::read(path).unwrap(), content);
+    }
+
+    #[test]
+    fn existing_configuration_readers_do_not_create_missing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings.json");
+        let profiles = root.path().join("profiles.json");
+        assert!(read_settings_existing(settings.clone()).is_err());
+        assert!(read_profiles_existing(profiles.clone()).is_err());
+        assert!(!settings.exists());
+        assert!(!profiles.exists());
+    }
+
+    #[test]
+    fn unknown_profiles_versions_are_rejected_before_migration() {
+        for version in [
+            serde_json::json!(999),
+            serde_json::json!(null),
+            serde_json::json!("2"),
+        ] {
+            let content = serde_json::json!({"schemaVersion":version,"profiles":[]}).to_string();
+            assert!(load_profiles_from_content(&content).is_err());
+        }
+    }
+
+    fn ordinary_restore_fixture() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = AppSettings::default();
+        normalize_settings_credentials(&mut settings);
+        settings.tunnels[0].ssh.host = "current.example.invalid".into();
+        let mut profiles = ProfilesFile::default();
+        profiles.profiles[0].name = "Before restore".into();
+        write_json_atomic(root.path().join("settings.json"), &settings).unwrap();
+        write_json_atomic(root.path().join("profiles.json"), &profiles).unwrap();
+        for day in 1..=20 {
+            let mut historical = profiles.clone();
+            historical.profiles[0].name = format!("History {day}");
+            let mut historical_settings = settings.clone();
+            historical_settings.tunnels[0].ssh.host = format!("history{day}.example.invalid");
+            let backup = ConfigBackupFile {
+                schema_version: 1,
+                created_at: format!("2000-01-{day:02}T00:00:00Z"),
+                settings: historical_settings,
+                profiles: historical,
+            };
+            write_json_atomic(
+                root.path()
+                    .join("backups")
+                    .join(format!("200001{day:02}-000000-config.json")),
+                &backup,
+            )
+            .unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn ordinary_restore_preserves_its_oldest_selected_backup_and_undo() {
+        let root = ordinary_restore_fixture();
+        let selected = "20000101-000000-config";
+        let result = restore_config_backup_in_dir(root.path(), selected, None).unwrap();
+        assert_eq!(result.profiles.profiles[0].name, "History 1");
+        assert!(root
+            .path()
+            .join("backups/20000101-000000-config.json")
+            .exists());
+        let backups = list_config_backups_in_dir(root.path().join("backups")).unwrap();
+        assert_eq!(backups.len(), 20);
+        assert!(backups.iter().any(|backup| {
+            let saved: ConfigBackupFile = serde_json::from_slice(
+                &fs::read(root.path().join("backups").join(&backup.file_name)).unwrap(),
+            )
+            .unwrap();
+            saved.profiles.profiles[0].name == "Before restore"
+        }));
+    }
+
+    #[test]
+    fn ordinary_restore_rolls_back_both_files_when_profiles_cannot_be_written() {
+        let root = ordinary_restore_fixture();
+        let settings_before = fs::read(root.path().join("settings.json")).unwrap();
+        let profiles_before = fs::read(root.path().join("profiles.json")).unwrap();
+        fs::create_dir(root.path().join("profiles.json.tmp")).unwrap();
+        assert!(restore_config_backup_in_dir(root.path(), "20000101-000000-config", None).is_err());
+        assert_eq!(
+            fs::read(root.path().join("settings.json")).unwrap(),
+            settings_before
+        );
+        assert_eq!(
+            fs::read(root.path().join("profiles.json")).unwrap(),
+            profiles_before
+        );
+        assert!(root
+            .path()
+            .join("backups/20000101-000000-config.json")
+            .exists());
+    }
+
+    #[test]
+    fn invalid_restore_does_not_rotate_or_change_current_configuration() {
+        let root = ordinary_restore_fixture();
+        let settings_before = fs::read(root.path().join("settings.json")).unwrap();
+        fs::write(
+            root.path().join("backups/20000101-000000-config.json"),
+            b"invalid backup",
+        )
+        .unwrap();
+        let before = list_config_backups_in_dir(root.path().join("backups"))
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect::<Vec<_>>();
+        assert!(restore_config_backup_in_dir(root.path(), "20000101-000000-config", None).is_err());
+        let after = list_config_backups_in_dir(root.path().join("backups"))
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect::<Vec<_>>();
+        assert_eq!(before, after);
+        assert_eq!(
+            fs::read(root.path().join("settings.json")).unwrap(),
+            settings_before
+        );
+    }
+
+    #[test]
+    fn newly_created_backup_is_kept_even_with_future_dated_existing_backups() {
+        let root = ordinary_restore_fixture();
+        for entry in fs::read_dir(root.path().join("backups")).unwrap() {
+            let path = entry.unwrap().path();
+            let mut backup: ConfigBackupFile =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            backup.created_at = backup.created_at.replace("2000-", "9999-");
+            write_json_atomic(path, &backup).unwrap();
+        }
+        let newest = create_config_backup_in_dir(
+            root.path().join("backups"),
+            AppSettings::default(),
+            ProfilesFile::default(),
+        )
+        .unwrap();
+        assert!(newest.exists());
+        assert_eq!(
+            list_config_backups_in_dir(root.path().join("backups"))
+                .unwrap()
+                .len(),
+            20
+        );
     }
 }
