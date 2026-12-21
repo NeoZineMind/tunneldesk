@@ -4,7 +4,7 @@ use state::AppState;
 use tauri::menu::{Menu, MenuItem};
 #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{include_image, Emitter, Listener, Manager, RunEvent};
+use tauri::{Emitter, Listener, Manager, RunEvent};
 
 pub fn run() {
     if single_instance::notify_existing_instance() {
@@ -121,6 +121,22 @@ pub fn run() {
         });
 }
 
+#[cfg(windows)]
+fn tray_icon(dark: bool) -> tauri::Result<tauri::image::Image<'static>> {
+    let image = windows_tray::image(dark)?;
+    let (w, h) = (image.width(), image.height());
+    Ok(tauri::image::Image::new_owned(image.into_rgba_data(), w, h))
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86"))))]
+fn tray_icon(dark: bool) -> tauri::Result<tauri::image::Image<'static>> {
+    Ok(if dark {
+        tauri::include_image!("icons/tray-icon-dark.png")
+    } else {
+        tauri::include_image!("icons/tray-icon.png")
+    })
+}
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86")))]
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let exit_handle = app.handle().clone();
@@ -129,11 +145,19 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     let app_handle = app.handle().clone();
-    let icon = include_image!("icons/tray-icon.png");
+    #[cfg(windows)]
+    let dark = windows_tray::dark_taskbar();
+    #[cfg(not(windows))]
+    let window = app.get_webview_window("main");
+    #[cfg(not(windows))]
+    let dark = matches!(
+        window.as_ref().and_then(|w| w.theme().ok()),
+        Some(tauri::Theme::Dark)
+    );
 
-    TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .menu(&menu)
-        .icon(icon)
+        .icon(tray_icon(dark)?)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => {
                 single_instance::show_main_window(app);
@@ -157,6 +181,22 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+
+    let update_icon = move |next| {
+        if let Err(error) = tray_icon(next).and_then(|icon| tray.set_icon(Some(icon))) {
+            tracing::warn!("Could not update tray icon: {error}");
+        }
+    };
+    #[cfg(windows)]
+    windows_tray::watch_theme(dark, update_icon);
+    #[cfg(not(windows))]
+    if let Some(window) = window {
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::ThemeChanged(theme) = event {
+                update_icon(*theme == tauri::Theme::Dark);
+            }
+        });
+    }
 
     Ok(())
 }

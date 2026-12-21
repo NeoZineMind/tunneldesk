@@ -22,6 +22,8 @@ mod tunnel;
 mod validation;
 #[cfg(target_os = "windows")]
 mod windows_startup;
+#[cfg(windows)]
+mod windows_tray;
 
 #[cfg(feature = "tauri-ui")]
 mod tauri_app;

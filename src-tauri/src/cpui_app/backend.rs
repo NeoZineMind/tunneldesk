@@ -72,6 +72,8 @@ pub(super) enum Event {
     Checked(Result<Option<Release>, String>),
     Download(usize),
     Done(Result<String, String>),
+    #[cfg(windows)]
+    TrayTheme(bool),
     Show,
     AskQuit,
     Quit,

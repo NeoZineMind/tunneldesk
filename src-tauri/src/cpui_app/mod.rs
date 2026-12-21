@@ -190,6 +190,16 @@ impl Desk {
 
     fn process(&mut self, event: Event, app: &mut AppControl<'_>) {
         match event {
+            #[cfg(windows)]
+            Event::TrayTheme(dark) => {
+                if let Some(tray) = &self.tray {
+                    if let Err(error) =
+                        tray_icon(dark).and_then(|icon| Ok(tray.set_icon(Some(icon))?))
+                    {
+                        tracing::warn!("Could not update tray icon: {error}");
+                    }
+                }
+            }
             Event::Show | Event::AskQuit => {
                 app.show_window(Window::MAIN);
                 app.focus_window(Window::MAIN);
@@ -425,25 +435,31 @@ impl App for Desk {
 }
 
 #[cfg(windows)]
+fn tray_icon(dark: bool) -> anyhow::Result<tray_icon::Icon> {
+    let image = crate::windows_tray::image(dark)?;
+    let (w, h) = (image.width(), image.height());
+    Ok(tray_icon::Icon::from_rgba(image.into_rgba_data(), w, h)?)
+}
+
+#[cfg(windows)]
 fn tray(sink: Sink) -> anyhow::Result<tray_icon::TrayIcon> {
     use tray_icon::{
         menu::{Menu, MenuEvent, MenuItem},
         MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     };
-    let image = Bitmap::from_png(include_bytes!("../../icons/tray-icon.png"))
-        .map_err(|_| anyhow::anyhow!("invalid icon"))?;
-    let (w, h) = image.size();
-    let icon = tray_icon::Icon::from_rgba(image.rgba().to_vec(), w, h)?;
+    let dark = crate::windows_tray::dark_taskbar();
     let menu = Menu::new();
     let show = MenuItem::new("打开 TunnelDesk", true, None);
     let quit = MenuItem::new("退出", true, None);
     menu.append_items(&[&show, &quit])?;
     let tray = TrayIconBuilder::new()
         .with_tooltip("TunnelDesk")
-        .with_icon(icon)
+        .with_icon(tray_icon(dark)?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;
+    let theme_sink = sink.clone();
+    crate::windows_tray::watch_theme(dark, move |next| theme_sink.send(Event::TrayTheme(next)));
     let exit_id = quit.id().clone();
     let menu_sink = sink.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {

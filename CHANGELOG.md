@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1 - 2026-12-21
+
+- Updated the transparent tray icon to match the desktop T, route and arrow. Windows chooses a frame for the system icon size and switches colors when the taskbar theme changes, even with the main window hidden.
+
 ## v0.1.24 - 2026-12-14
 
 - Verify each SSH host and port against a saved SHA256 fingerprint on every connection and reconnect. After upgrading, manually verify each host before unattended startup.

@@ -11,11 +11,11 @@ OUT = ROOT / "src-tauri" / "icons"
 
 NAVY = (15, 59, 130, 255)
 WHITE = (248, 250, 252, 255)
-BLUE = (37, 99, 235, 255)
 SKY = (32, 183, 229, 255)
 
 APP_SIZE = 1024
 TRAY_SIZE = 256
+TRAY_SIZES = (16, 20, 24, 28, 32, 36, 40, 48, 64, 96, 128, TRAY_SIZE)
 SCALE = 4
 
 
@@ -58,36 +58,37 @@ def draw_app_mark(draw: ImageDraw.ImageDraw) -> None:
     )
 
 
-def draw_tray_mark(draw: ImageDraw.ImageDraw) -> None:
-    # The 256-unit canvas uses 16 units per pixel at Windows' smallest tray size.
-    # Leave one pixel between the T and the route so they stay distinct at 16px.
-    rounded(draw, (42, 44, 214, 82), 14, WHITE)
-    rounded(draw, (107, 62, 149, 157), 11, WHITE)
+def draw_tray_mark(draw: ImageDraw.ImageDraw, dark: bool) -> None:
+    # Keep the desktop silhouette, with a heavier route and larger endpoints
+    # on the 16 px grid. The background is the taskbar itself.
+    ink = (168, 211, 255, 255) if dark else NAVY
+    accent = (39, 210, 250, 255) if dark else (0, 166, 214, 255)
+    dot = (20, 53, 95, 255) if dark else WHITE
+    rounded(draw, (32, 24, 208, 63), 6, ink)
+    rounded(draw, (99, 43, 141, 202), 4, ink)
+    rounded(draw, (32, 190, 224, 212), 11, ink)
+    for x in (32, 224):
+        circle(draw, (x, 201), 26, ink)
+        circle(draw, (x, 201), 10, dot)
 
-    route = (106, 246, 255, 255)
-    rounded(draw, (56, 178, 208, 202), 12, route)
-    circle(draw, (55, 190), 23, route)
-    for y in (160, 220):
-        draw.line(box((177, y, 208, 190)), fill=route, width=24 * SCALE)
-        circle(draw, (177, y), 12, route)
-    circle(draw, (208, 190), 12, route)
+    # Cubic Bézier from the stem to the arrowhead.
+    curve = []
+    for step in range(49):
+        t = step / 48
+        u = 1 - t
+        x = u**3 * 119 + 3 * t * u**2 * 140 + 3 * t**2 * u * 140 + t**3 * 198
+        y = u**3 * 187 + 3 * t * u**2 * 178 + 3 * t**2 * u * 68 + t**3 * 135
+        curve.append((round(x * SCALE), round(y * SCALE)))
+    draw.line(curve, fill=accent, width=19 * SCALE, joint="curve")
+    circle(draw, (119, 187), 9, accent)
+    head = [(175, 151), (215, 152), (215, 111)]
+    draw.polygon([(x * SCALE, y * SCALE) for x, y in head], fill=accent)
 
 
 def build_app_icon(size: int = APP_SIZE) -> Image.Image:
     canvas = APP_SIZE * SCALE
     image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
     draw_app_mark(ImageDraw.Draw(image))
-    return image.resize((size, size), Image.Resampling.LANCZOS)
-
-
-def build_tray_icon(size: int = TRAY_SIZE) -> Image.Image:
-    canvas = TRAY_SIZE * SCALE
-    gradient = Image.linear_gradient("L").resize((canvas, canvas))
-    image = Image.composite(Image.new("RGBA", gradient.size, NAVY), Image.new("RGBA", gradient.size, BLUE), gradient)
-    mask = Image.new("L", gradient.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, canvas - 1, canvas - 1), radius=62 * SCALE, fill=255)
-    image.putalpha(mask)
-    draw_tray_mark(ImageDraw.Draw(image))
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
@@ -125,12 +126,17 @@ def save_app_icons() -> None:
 
 
 def save_tray_icons() -> None:
-    tray = build_tray_icon()
-    tray.save(OUT / "tray-icon.png")
-    tray.save(
-        OUT / "tray-icon.ico",
-        sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-    )
+    canvas = TRAY_SIZE * SCALE
+    for dark, name in ((False, "tray-icon"), (True, "tray-icon-dark")):
+        image = Image.new("RGBA", (canvas, canvas))
+        draw_tray_mark(ImageDraw.Draw(image), dark)
+        frames = [image.resize((n, n), Image.Resampling.LANCZOS) for n in TRAY_SIZES]
+        frames[-1].save(OUT / f"{name}.png")
+        frames[-1].save(
+            OUT / f"{name}.ico",
+            sizes=[frame.size for frame in frames],
+            append_images=frames[:-1],
+        )
 
 
 def main() -> None:

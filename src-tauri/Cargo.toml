@@ -1,6 +1,6 @@
 [package]
 name = "tunneldesk"
-version = "0.2.0"
+version = "0.2.1"
 description = "A desktop SSH tunnel manager for development services"
 authors = ["TunnelDesk contributors"]
 license = "MIT"
@@ -72,5 +72,7 @@ futures-util = "0.3"
 tempfile = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+ico = "0.5"
 tray-icon = { version = "0.24", default-features = false, optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.55"
