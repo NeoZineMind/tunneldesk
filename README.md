@@ -1,6 +1,6 @@
 # TunnelDesk
 
-The [native Rust + CPUI client](docs/cpui.md) supports portable Windows x64 and ARM64 builds. It shares the SSH core, profiles and system credentials with the Tauri client. Build it with `./scripts/package-cpui.ps1 -Architecture x64` from PowerShell 7.
+Windows uses the [native Rust + CPUI client](docs/cpui.md) by default from v0.2.0. [Download an x64 or ARM64 installer or portable ZIP](https://github.com/NeoZineMind/tunneldesk/releases/latest). Existing Windows users can upgrade through the Tauri updater and keep their profiles, host keys and system credentials. Linux and macOS continue to use Tauri.
 
 TunnelDesk is a Windows/Linux/macOS desktop SSH tunnel manager for development services. It lets local applications keep using real service domains and ports, while TunnelDesk maps selected domains to loopback addresses and forwards traffic through one or more SSH jump hosts.
 
@@ -176,24 +176,23 @@ TunnelDesk has two separate startup-related settings:
 - `launchAtLogin`: registers the app with the operating system so TunnelDesk opens after login.
 - `autoStartProfile`: starts the currently selected profile after the app has launched.
 
-On Windows, `launchAtLogin` writes a current-user `Run` registry value. On Linux, it writes a desktop autostart entry under `~/.config/autostart/TunnelDesk.desktop`. On macOS, it writes a user LaunchAgent plist under `~/Library/LaunchAgents/com.tunneldesk.app.plist`.
+On Windows, `launchAtLogin` registers a scheduled task for the current user. On Linux, it writes a desktop autostart entry under `~/.config/autostart/TunnelDesk.desktop`. On macOS, it writes a user LaunchAgent plist under `~/Library/LaunchAgents/com.tunneldesk.app.plist`.
 
 Use both settings together if you want the app to open after login and immediately start the active development profile.
 
 ## Development
 
-Prerequisites on Windows:
-
-- Node.js 20+
-- pnpm 9+
-- Rust stable
-- Visual Studio Build Tools with the "Desktop development with C++" workload
-- WebView2 Runtime
-
-Install dependencies and run the app in development mode:
+The Windows client needs Rust stable, the Windows SDK and Visual Studio Build Tools with the C++ desktop workload. Packaging also requires PowerShell 7 and NSIS 3.
 
 ```powershell
-pnpm install
+cargo run --locked --manifest-path src-tauri/Cargo.toml
+.\scripts\package-cpui.ps1 -Architecture x64
+```
+
+For Tauri development, use Node.js 24 and the pnpm version pinned in package.json. Running the Tauri client on Windows also requires WebView2.
+
+```powershell
+pnpm install --frozen-lockfile
 pnpm tauri:dev
 ```
 
@@ -237,14 +236,14 @@ The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.y
   - `cargo fmt --all -- --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo test`
-- Package job on `main` pushes and manual workflow runs:
+- The [release workflow](.github/workflows/release.yml) builds packages on version tags.
   - Windows x64: `x86_64-pc-windows-msvc`, portable executable `.zip` and NSIS installer are separate artifacts.
   - Windows ARM64: `aarch64-pc-windows-msvc`, portable executable `.zip` and NSIS installer are separate artifacts.
   - Linux x64: `x86_64-unknown-linux-gnu`, portable binary `.tar.gz`, `.deb`, `.rpm`, and AppImage.
   - Linux x86: `i686-unknown-linux-gnu`, release binary + `.deb`, marked experimental and built without the tray icon.
   - macOS x64: `x86_64-apple-darwin`, portable binary `.tar.gz` and unsigned `.dmg`.
   - macOS ARM64: `aarch64-apple-darwin`, portable binary `.tar.gz` and unsigned `.dmg`.
-- Release workflow on `v*` tags publishes only portable archives and installer files to a formal GitHub Release. Linux x86 remains CI experimental and is not included in formal releases until it is stable.
+- Publishing verifies the Windows installer and update metadata signatures and generates `latest.json`, per-architecture CPUI feeds and `SHA256SUMS.txt`.
 
 The package workflow is based on the Tauri 2 GitHub Actions distribution approach: [Tauri GitHub pipelines](https://v2.tauri.app/distribute/pipelines/github).
 

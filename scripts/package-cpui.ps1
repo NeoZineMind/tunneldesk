@@ -9,8 +9,8 @@ $manifest=Join-Path $root 'src-tauri/Cargo.toml'
 $target=if ($Architecture -eq 'x64') {'x86_64-pc-windows-msvc'} else {'aarch64-pc-windows-msvc'}
 $targetDir=Join-Path $root 'src-tauri/target'
 $version=(Select-String -LiteralPath $manifest -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-$base="TunnelDesk-CPUI-$version-windows-$Architecture"
-$output=Join-Path $root "artifacts/cpui/$Architecture"
+$base="tunneldesk-v$version-windows-$Architecture"
+$output=Join-Path $root "artifacts/cpui/v$version/$Architecture"
 $flags=$env:CARGO_ENCODED_RUSTFLAGS
 try {
     # Set an explicit target to keep the static CRT flag off build scripts and proc macros.
@@ -33,7 +33,8 @@ if ($binary -notmatch 'requireAdministrator') { throw 'UAC manifest is missing.'
 if ($binary -match '(?i)\x00(?:VCRUNTIME140(?:_1)?|WebView2Loader|coreclr|Microsoft\.UI\.Xaml)\.dll\x00') {throw 'Unexpected runtime dependency.'}
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $exe=Join-Path $output 'TunnelDesk.exe'
-$zip=Join-Path $output "$base.zip"
+$zip=Join-Path $output "$base-portable.zip"
+$setup=Join-Path $output "$base-setup.exe"
 Copy-Item -LiteralPath $source -Destination $exe -Force
 Compress-Archive -LiteralPath $exe,(Join-Path $root 'LICENSE'),(Join-Path $root 'docs/cpui.md') -DestinationPath $zip -Force
 $archive=[IO.Compression.ZipFile]::OpenRead($zip)
@@ -42,7 +43,8 @@ try {
     try { $digest=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
     if ($digest -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'Archive verification failed.' }
 } finally { $archive.Dispose() }
-Get-FileHash -LiteralPath $exe,$zip -Algorithm SHA256 | ForEach-Object {
+& (Join-Path $PSScriptRoot 'build-cpui-installer.ps1') -Architecture $Architecture -Version $version -Executable $exe -Output $setup
+Get-FileHash -LiteralPath $exe,$zip,$setup -Algorithm SHA256 | ForEach-Object {
     "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
 } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Encoding ascii
-Get-Item -LiteralPath $exe,$zip | Select-Object FullName,Length
+Get-Item -LiteralPath $exe,$zip,$setup | Select-Object FullName,Length

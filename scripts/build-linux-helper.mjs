@@ -7,7 +7,7 @@ if (process.platform !== 'linux') {
 
 const result = spawnSync(
   'cargo',
-  ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'tunneldesk-hosts-helper', '--release'],
+  ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--no-default-features', '--features', 'tauri-ui', '--bin', 'tunneldesk-hosts-helper', '--release'],
   { stdio: 'inherit' },
 )
 

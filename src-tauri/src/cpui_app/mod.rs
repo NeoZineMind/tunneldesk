@@ -8,6 +8,7 @@ mod pages;
 mod reorder;
 #[cfg(test)]
 mod tests;
+mod update;
 mod workspace;
 
 use crate::{model::*, single_instance};
@@ -62,6 +63,7 @@ struct Desk {
     logs: Vec<LogEntry>,
     selected_log: Option<String>,
     issues: Vec<StartupIssue>,
+    updates: update::Updates,
     login: Option<Result<bool, String>>,
     tx: mpsc::Sender<Job>,
     rx: mpsc::Receiver<Event>,
@@ -121,6 +123,7 @@ impl Desk {
                 logs: vec![],
                 selected_log: None,
                 issues: vec![],
+                updates: Default::default(),
                 login: None,
                 tx,
                 rx,
@@ -261,7 +264,11 @@ impl Desk {
                 app.focus_window(Window::MAIN);
                 self.question = Some(q);
             }
+            Event::CheckDue => self.check_updates(),
+            Event::Checked(result) => self.update_checked(result),
+            Event::Download(percent) => self.updates.percent = percent,
             Event::Done(result) => {
+                self.updates.cancel = None;
                 self.busy = false;
                 let after = self.after_save.take();
                 match result {

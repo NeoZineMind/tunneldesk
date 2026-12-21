@@ -1,6 +1,6 @@
 # TunnelDesk
 
-Windows 用户可以使用 [Rust + CPUI 原生客户端](docs/cpui.md)。支持 x64 和 ARM64 便携构建，与 Tauri 版共用隧道配置和系统凭据库。
+从 v0.2.0 起，Windows 默认使用 [Rust + CPUI 原生客户端](docs/cpui.md)，提供 x64 和 ARM64 [安装包与便携版](https://github.com/NeoZineMind/tunneldesk/releases/latest)。旧版可通过原自动更新入口升级，保留配置和系统凭据。Linux 与 macOS 继续使用 Tauri。
 
 TunnelDesk 是一个面向 Windows/Linux/macOS 的桌面 SSH 隧道管理工具，主要服务于本地开发场景。它让本地应用继续使用真实的服务域名和端口，同时由 TunnelDesk 把选中的域名映射到本机回环地址，并通过一个或多个 SSH 跳板机转发流量。
 
@@ -178,24 +178,23 @@ TunnelDesk 有两个互相独立的启动相关设置：
 - `launchAtLogin`：把应用注册到系统登录启动项，用户登录后打开 TunnelDesk。
 - `autoStartProfile`：应用启动后自动启动当前选中的 Profile。
 
-Windows 上，`launchAtLogin` 会写入当前用户的 `Run` 注册表项。Linux 上，它会写入 `~/.config/autostart/TunnelDesk.desktop`。macOS 上，它会写入用户级 LaunchAgent：`~/Library/LaunchAgents/com.tunneldesk.app.plist`。
+Windows 上，`launchAtLogin` 会为当前用户注册登录计划任务。Linux 上，它会写入 `~/.config/autostart/TunnelDesk.desktop`。macOS 上，它会写入用户级 LaunchAgent：`~/Library/LaunchAgents/com.tunneldesk.app.plist`。
 
 如果希望登录系统后自动打开应用，并立即启动当前开发 Profile，需要同时开启这两个设置。
 
 ## 开发
 
-Windows 开发前置依赖：
-
-- Node.js 20+
-- pnpm 9+
-- Rust stable
-- Visual Studio Build Tools，并安装 “Desktop development with C++” 工作负载
-- WebView2 Runtime
-
-安装依赖并以开发模式运行：
+Windows 默认客户端需要 Rust stable、Windows SDK 和 Visual Studio Build Tools 的 C++ 桌面开发组件。打包还需要 PowerShell 7 和 NSIS 3。
 
 ```powershell
-pnpm install
+cargo run --locked --manifest-path src-tauri/Cargo.toml
+.\scripts\package-cpui.ps1 -Architecture x64
+```
+
+Tauri 客户端使用 Node.js 24 和仓库指定的 pnpm 版本。在 Windows 上运行 Tauri 还需要 WebView2 Runtime。
+
+```powershell
+pnpm install --frozen-lockfile
 pnpm tauri:dev
 ```
 
@@ -239,14 +238,14 @@ pnpm tauri:build:linux
   - `cargo fmt --all -- --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo test`
-- 打包任务，在 `main` 分支 push 和手动触发时运行：
+- [发布工作流](.github/workflows/release.yml) 在推送版本标签时生成以下产物。
   - Windows x64：`x86_64-pc-windows-msvc`，便携可执行文件 `.zip` 和 NSIS 安装包作为独立产物。
   - Windows ARM64：`aarch64-pc-windows-msvc`，便携可执行文件 `.zip` 和 NSIS 安装包作为独立产物。
   - Linux x64：`x86_64-unknown-linux-gnu`，便携二进制 `.tar.gz`、`.deb`、`.rpm` 和 AppImage。
   - Linux x86：`i686-unknown-linux-gnu`，release 二进制文件 + `.deb`，标记为实验性且不包含托盘图标。
   - macOS x64：`x86_64-apple-darwin`，便携二进制 `.tar.gz` 和未签名 `.dmg`。
   - macOS ARM64：`aarch64-apple-darwin`，便携二进制 `.tar.gz` 和未签名 `.dmg`。
-- Release workflow 会在推送 `v*` tag 时只发布便携压缩包和安装包。Linux x86 仍保留为 CI 实验目标，稳定前不进入正式发布。
+- 发布前核验 Windows 更新清单和安装包的签名，生成 `latest.json`、CPUI 更新清单及 `SHA256SUMS.txt`。
 
 打包流程参考了 Tauri 2 的 GitHub Actions 分发方式：[Tauri GitHub pipelines](https://v2.tauri.app/distribute/pipelines/github)。
 

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::{
     mapping::{ListenerRequest, ListenerResult},
+    update::{self, Release},
     workspace::Workspace,
 };
 use crate::{
@@ -45,6 +46,8 @@ pub(super) enum Job {
     Export(PathBuf),
     Import(ProfilesFile, Vec<TunnelMapping>),
     Login(bool),
+    CheckUpdate,
+    Install(Box<Release>, oneshot::Receiver<()>),
     Quit,
 }
 
@@ -65,6 +68,9 @@ pub(super) enum Event {
     Listener(ListenerResult),
     Logs(Vec<LogEntry>),
     Login(Result<bool, String>),
+    CheckDue,
+    Checked(Result<Option<Release>, String>),
+    Download(usize),
     Done(Result<String, String>),
     Show,
     AskQuit,
@@ -192,6 +198,15 @@ impl Worker {
             self.current.check(&config::app_dir()?)?;
         }
         match job {
+            Install(release, cancel) => {
+                ensure!(
+                    !self.running() && !self.cleanup_pending,
+                    "请先停止环境并完成清理"
+                );
+                update::install(*release, &self.sink, cancel).await?;
+                self.sink.send(Event::Quit);
+                Ok(String::new())
+            }
             Load(first) => {
                 self.refresh()?;
                 let behavior = &self.current.settings.behavior;
@@ -206,6 +221,12 @@ impl Worker {
                 }
                 let sink = self.sink.clone();
                 tokio::task::spawn_blocking(move || {
+                    #[cfg(windows)]
+                    if first && !cfg!(debug_assertions) {
+                        if let Err(e) = startup::migrate_windows_launch_at_login() {
+                            tracing::warn!("Startup migration failed: {e}");
+                        }
+                    }
                     sink.send(Event::Login(
                         startup::launch_at_login_enabled_checked().map_err(|e| e.to_string()),
                     ))
@@ -338,7 +359,7 @@ impl Worker {
                 self.refresh()?;
                 Ok("已更新系统登录启动项".into())
             }
-            Quit | Stop | Listener(_) => unreachable!(),
+            Quit | Stop | Listener(_) | CheckUpdate => unreachable!(),
         }
     }
 }
@@ -370,6 +391,15 @@ pub(super) fn spawn(
                 })
                 .await;
             });
+            if cfg!(all(windows, not(debug_assertions))) {
+                let updates = sink.clone();
+                runtime.spawn(async move {
+                    loop {
+                        updates.send(Event::CheckDue);
+                        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+                    }
+                });
+            }
             let mut worker = Worker {
                 state,
                 sink,
@@ -386,6 +416,14 @@ pub(super) fn spawn(
                 match request {
                     // Listener feedback never owns the busy indicator or
                     // completes a pending save. Only the current form uses it.
+                    Ok(Job::CheckUpdate) => {
+                        let sink = worker.sink.clone();
+                        runtime.spawn(async move {
+                            sink.send(Event::Checked(
+                                update::check().await.map_err(|e| e.to_string()),
+                            ));
+                        });
+                    }
                     Ok(Job::Listener(request)) => {
                         let sink = worker.sink.clone();
                         runtime.spawn(async move {
@@ -393,7 +431,7 @@ pub(super) fn spawn(
                         });
                     }
                     Ok(job) => {
-                        let quit = matches!(job, Job::Quit);
+                        let quit = matches!(job, Job::Quit | Job::Install(..));
                         let result = runtime.block_on(worker.perform(job));
                         if quit && result.is_ok() {
                             break;

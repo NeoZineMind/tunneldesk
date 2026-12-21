@@ -37,6 +37,7 @@ impl Draft {
 // against the revision returned by Save rather than reusing a stale snapshot.
 pub(super) enum Action {
     Run(Job),
+    Install(Box<update::Release>),
     Switch(String),
     Profiles,
     Import(ProfilesFile),
@@ -49,6 +50,7 @@ pub(super) enum Action {
 impl Action {
     fn label(&self) -> &'static str {
         match self {
+            Self::Install(_) => "安装更新",
             Self::Run(Job::Load(_)) => "刷新配置",
             Self::Run(Job::Start(_) | Job::Retry) => "启动环境",
             Self::Run(Job::Preflight) => "检查监听",
@@ -140,6 +142,18 @@ impl Desk {
 
     fn perform(&mut self, action: Action) {
         match action {
+            Action::Install(release) => {
+                if self.locked() {
+                    self.error("请先停止当前环境");
+                    return;
+                }
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                self.send_job(Job::Install(release, rx));
+                if self.busy {
+                    self.updates.percent = 0;
+                    self.updates.cancel = Some(tx);
+                }
+            }
             Action::Run(job) => {
                 if matches!(job, Job::Start(_))
                     && (!self.view.data.profile().enabled

@@ -34,11 +34,20 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
         working-directory: src-tauri
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test
+      - run: cargo test --locked
         working-directory: src-tauri
-      - run: cargo clippy --locked --no-default-features --features cpui-ui --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-default-features --features tauri-ui --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test --locked --no-default-features --features cpui-ui
+      - run: cargo test --locked --no-default-features --features tauri-ui
         working-directory: src-tauri
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: choco install nsis --yes --no-progress
+      - run: ./scripts/test-cpui-installer.ps1
+      - run: ./scripts/test-cpui-update.ps1

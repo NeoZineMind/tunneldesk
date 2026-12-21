@@ -82,7 +82,6 @@ fn disable_windows_launch_at_login() -> AppResult<()> {
 }
 
 #[cfg(target_os = "windows")]
-#[cfg(feature = "tauri-ui")]
 pub fn migrate_windows_launch_at_login() -> AppResult<()> {
     let _guard = WINDOWS_STARTUP_LOCK
         .lock()

@@ -6908,19 +6908,25 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tunneldesk"
-version = "0.1.24"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "cpui",
  "futures-util",
  "internal-russh-forked-ssh-key",
  "keyring",
+ "minisign-verify",
  "notify-rust",
  "png 0.18.1",
+ "reqwest",
  "russh",
+ "rustls",
+ "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

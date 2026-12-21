@@ -243,6 +243,9 @@ impl Desk {
                         .children_with_response(|ui| {
                             ui.icon(icon).size(18).text_color(color);
                             ui.text(title).font_medium().text_color(color);
+                            if page == Page::Settings && self.updates.available.is_some() {
+                                badge(ui, "更新", true);
+                            }
                         });
                     if row.hovered() && self.loaded && !self.busy {
                         ui.set_cursor(cpui::CursorIcon::Pointer);
@@ -1295,7 +1298,64 @@ impl Desk {
         }
     }
 
+    fn update_panel(&mut self, ui: &mut Ui<'_>) {
+        panel(ui, |ui| {
+            ui.row().items_center().gap(10).w_fill().children(|ui| {
+                ui.heading("软件更新");
+                ui.text(format!("v{}  ·  CPUI", update::VERSION))
+                    .muted()
+                    .w_fill();
+                if self.updates.cancel.is_some() {
+                    let percent = self.updates.percent;
+                    if percent < 100 {
+                        ui.text(format!("正在下载 {percent}%"));
+                        if ui.button("取消下载").outline().clicked() {
+                            if let Some(tx) = self.updates.cancel.take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                    } else {
+                        ui.text("正在校验安装包…").muted();
+                    }
+                } else if ui
+                    .button(if self.updates.checking {
+                        "正在检查…"
+                    } else {
+                        "检查更新"
+                    })
+                    .icon(Icon::Refresh)
+                    .outline()
+                    .disabled(self.updates.checking || self.busy)
+                    .clicked()
+                {
+                    self.check_updates();
+                }
+            });
+            let disable_install = self.locked() || self.updates.checking;
+            if let Some(release) = &self.updates.available {
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    let size = release.size as f64 / 1048576.;
+                    ui.text(format!("发现新版本 v{}  ·  {size:.1} MB", release.version)).w_fill();
+                    if self.view.status.running {
+                        ui.text("请先停止环境").muted();
+                    }
+                    if ui.button("下载并安装").primary().disabled(disable_install).clicked() {
+                        self.confirm = Some((format!(
+                            "安装 TunnelDesk v{}？校验通过后将退出并重启。安装到当前用户目录，保留配置和凭据。便携版原文件会保留。",
+                            release.version), Action::Install(Box::new(release.clone()))));
+                    }
+                });
+            }
+            if !self.updates.checking && !self.updates.status.is_empty() {
+                ui.text(&self.updates.status).muted().w_fill().selectable();
+            }
+        });
+    }
+
     fn settings(&mut self, ui: &mut Ui<'_>) {
+        if cfg!(windows) {
+            self.update_panel(ui);
+        }
         let locked = self.locked();
         panel(ui, |ui| {
             ui.row()

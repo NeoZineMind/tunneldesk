@@ -2,6 +2,15 @@
 
 CPUI 客户端使用 Rust 和 CPUI 0.4 在 CPU 上绘制界面。它和原有 Tauri 客户端共用 SSH、端口监听、hosts、凭据库、健康检查和配置管理模块。Windows 便携版可直接运行，无需安装 Node.js、WebView2 或 .NET。
 
+## 安装与自动更新
+
+从 [GitHub Releases](https://github.com/NeoZineMind/tunneldesk/releases/latest) 选择与系统架构匹配的 `-setup.exe`。首次安装使用当前用户的 `%LOCALAPPDATA%\TunnelDesk`，升级时会识别已有的 Tauri 或 CPUI 安装目录。安装器会创建开始菜单快捷方式，可以选择创建桌面快捷方式。在 Windows 的“已安装的应用”中卸载会保留个人配置和凭据。
+
+- 使用 Windows Tauri 版的用户可以通过原更新入口升级。手动安装前请先保存并停止环境，再从托盘退出。安装器不会强制结束正在运行的进程。
+- CPUI 正式版启动时和每隔 24 小时检查一次。发现更新后，侧栏“应用设置”会显示提示。也可在“软件更新”中手动检查。停止环境并处理草稿后，确认下载，校验成功才会启动安装器并重启。下载可以取消。
+- 应用内升级使用安装包，便携版原文件会保留。希望继续使用便携版时，请退出应用并将新版 ZIP 解压到原位置。
+- 如需无人值守安装或卸载，向安装包或 `uninstall.exe` 传入 `/S`。不支持静默降级。
+
 ## 使用便携版
 
 1. 将符合系统架构的 ZIP 解压到一个固定目录。先从托盘退出已有的 TunnelDesk 实例，否则启动时会唤醒已运行的窗口。
@@ -36,12 +45,12 @@ Windows 数据目录为 `%APPDATA%\TunnelDesk`。两个客户端共用 `settings
 在仓库根目录使用 Rust stable、Windows MSVC Build Tools 和 Windows SDK。以下命令已将 Tauri 相关的运行依赖排除在 CPUI 构建之外。调试版使用普通用户权限，实际写入 hosts 需要提升权限。
 
 ```powershell
-cargo run --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features cpui-ui --bin tunneldesk-cpui
+cargo run --manifest-path src-tauri/Cargo.toml --locked
 .\scripts\package-cpui.ps1 -Architecture x64
 .\scripts\package-cpui.ps1 -Architecture arm64
 ```
 
-打包使用 PowerShell 7，输出到 `artifacts/cpui/<架构>/`，包含静态链接 MSVC 运行库的 EXE、ZIP 和 SHA256SUMS.txt。ARM64 交叉编译还需要 `aarch64-pc-windows-msvc` Rust 目标、ARM64 MSVC 库、链接器及 Clang。依赖已缓存时可加 `-Offline`。
+打包使用 PowerShell 7 和 NSIS 3（`makensis.exe` 放入 PATH 或安装到默认目录），输出到 `artifacts/cpui/v<版本>/<架构>/`，包含静态链接 MSVC 运行库的 EXE、ZIP、NSIS 安装包和 SHA256SUMS.txt。ARM64 交叉编译还需要 `aarch64-pc-windows-msvc` Rust 目标、ARM64 MSVC 库、链接器及 Clang。依赖已缓存时可加 `-Offline`。
 
 ## 验证
 
@@ -49,13 +58,18 @@ cargo run --manifest-path src-tauri/Cargo.toml --locked --no-default-features --
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features cpui-ui --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features cpui-ui
-cargo test --manifest-path src-tauri/Cargo.toml --locked
+cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features tauri-ui
 cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features cpui-ui --bin tunneldesk-cpui
 .\scripts\test-cpui-window.ps1
+.\scripts\test-cpui-installer.ps1
+# 签名测试需要先运行 pnpm install --frozen-lockfile
+.\scripts\test-cpui-update.ps1
 ```
 
 测试使用临时配置、回环网络和模拟数据。设置 `TUNNELDESK_RENDER_TESTS=1` 再运行 CPUI 测试，可将浅色和深色样例导出到 `src-tauri/target/cpui-snapshots/`。窗口测试会单独启动 Windows 调试版并等待正常关闭，使用独立 APPDATA、禁用的环境和空服务列表。
 
-## 当前范围
+## 发布验证
 
-本次交付为 Windows 便携版。托盘集成针对 Windows，尚未接入 CPUI 专用的在线更新或安装器。升级时退出程序后手动替换同一目录中的 EXE。原 Tauri 构建、安装包和自动更新渠道保持独立。
+GitHub 发布流程检查标签与三个版本文件的一致性。签名步骤使用现有的 Tauri 密钥，给 NSIS 安装包和更新信息分别签名。Windows 旧客户端继续读取 `latest.json`，CPUI 读取 `cpui-windows-x64.json` 或 `cpui-windows-arm64.json`。客户端验证签名、产品、架构、稳定版号、大小与 SHA-256，仅接受比当前版本新的正式版。更新签名独立于 Windows Authenticode 证书签名。
+
+安装测试使用独立的临时目录、注册表项和快捷方式。签名测试生成临时密钥。正式构建使用应用内置公钥再次验签，核对每个平台的产物后才发布。

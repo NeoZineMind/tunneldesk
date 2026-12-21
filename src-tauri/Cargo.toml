@@ -1,6 +1,6 @@
 [package]
 name = "tunneldesk"
-version = "0.1.24"
+version = "0.2.0"
 description = "A desktop SSH tunnel manager for development services"
 authors = ["TunnelDesk contributors"]
 license = "MIT"
@@ -9,14 +9,15 @@ edition = "2021"
 default-run = "tunneldesk"
 
 [features]
-default = ["tauri-ui"]
+default = ["cpui-ui"]
 tauri-ui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-notification", "dep:tauri-plugin-process", "dep:tauri-plugin-updater"]
-cpui-ui = ["dep:cpui", "dep:tray-icon", "dep:tauri-winres", "dep:notify-rust"]
+cpui-ui = ["dep:cpui", "dep:tray-icon", "dep:tauri-winres", "dep:notify-rust",
+    "dep:base64", "dep:minisign-verify", "dep:reqwest", "dep:rustls",
+    "dep:semver", "dep:sha2", "dep:tempfile"]
 
 [[bin]]
 name = "tunneldesk"
 path = "src/main.rs"
-required-features = ["tauri-ui"]
 
 [[bin]]
 name = "tunneldesk-cpui"
@@ -33,6 +34,13 @@ tauri-build = { version = "2", features = [], optional = true }
 tauri-winres = { version = "0.3", optional = true }
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
+minisign-verify = { version = "0.2.5", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"], optional = true }
+semver = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
 cpui = { version = "0.4", features = ["png"], optional = true }
 notify-rust = { version = "4", optional = true }
 anyhow = "1"

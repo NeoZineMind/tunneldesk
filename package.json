@@ -1,6 +1,6 @@
 {
   "name": "tunneldesk",
-  "version": "0.1.24",
+  "version": "0.2.0",
   "private": true,
   "packageManager": "pnpm@11.7.0",
   "type": "module",
@@ -10,6 +10,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "preview": "vite preview",
+    "cpui:dev": "cargo run --manifest-path src-tauri/Cargo.toml --locked",
+    "cpui:build": "pwsh -NoProfile -File scripts/package-cpui.ps1",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
